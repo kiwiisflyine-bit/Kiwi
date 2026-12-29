@@ -626,12 +626,12 @@
     } catch (_) {}
     const info = state.currentPlaybackInfo;
 
-    // Auto-failover to another YouTube client if the proxy hit 403/502 (up to 3 retries).
+    // Auto-failover across YouTube clients if the proxy hit 403/502 (up to 6 retries).
     if (
       state.currentSong &&
       info &&
       !info.is_offline &&
-      (state.excludedClients || []).length < 3 &&
+      (state.excludedClients || []).length < 6 &&
       (proxyDiag.includes("403") || proxyDiag.includes("502") || proxyDiag.includes("text/plain"))
     ) {
       state.excludedClients = [...(state.excludedClients || []), info.client_name];

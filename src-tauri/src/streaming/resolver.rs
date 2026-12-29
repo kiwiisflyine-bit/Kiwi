@@ -442,6 +442,7 @@ impl StreamResolver {
                     inner_tube.http(),
                     &final_url,
                     client.user_agent,
+                    client.client_name,
                     po_cache,
                 )
                 .await
@@ -468,6 +469,81 @@ impl StreamResolver {
     }
 }
 
+pub fn build_media_http_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .http1_only()
+        .pool_max_idle_per_host(2)
+        .timeout(Duration::from_secs(30))
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new())
+}
+
+pub fn apply_client_headers(
+    mut req: reqwest::RequestBuilder,
+    user_agent: &str,
+    client_name: &str,
+) -> reqwest::RequestBuilder {
+    req = req
+        .header("User-Agent", user_agent)
+        .header("Accept-Encoding", "identity");
+    match client_name {
+        "WEB_MUSIC" | "WEB_REMIX" => {
+            req = req
+                .header("Origin", "https://music.youtube.com")
+                .header("Referer", "https://music.youtube.com/");
+        }
+        "WEB" | "TVHTML5" | "TVHTML5_SIMPLY_EMBEDDED_PLAYER" => {
+            req = req
+                .header("Origin", "https://www.youtube.com")
+                .header("Referer", "https://www.youtube.com/");
+        }
+        _ => {}
+    }
+    req
+}
+
+pub fn extract_clen_from_url(raw_url: &str) -> Option<u64> {
+    let parsed = url::Url::parse(raw_url).ok()?;
+    for (k, v) in parsed.query_pairs() {
+        if k == "clen" {
+            if let Ok(n) = v.parse::<u64>() {
+                if n > 0 {
+                    return Some(n);
+                }
+            }
+        }
+    }
+    None
+}
+
+pub fn with_range_query(raw_url: &str, start: u64, end: Option<u64>) -> String {
+    let range_val = match end {
+        Some(e) => format!("{start}-{e}"),
+        None => format!("{start}-"),
+    };
+    if let Ok(mut parsed) = url::Url::parse(raw_url) {
+        let kept: Vec<(String, String)> = parsed
+            .query_pairs()
+            .filter(|(k, _)| k != "range")
+            .map(|(k, v)| (k.into_owned(), v.into_owned()))
+            .collect();
+        parsed.query_pairs_mut().clear();
+        {
+            let mut qp = parsed.query_pairs_mut();
+            for (k, v) in kept {
+                qp.append_pair(&k, &v);
+            }
+            qp.append_pair("range", &range_val);
+        }
+        return parsed.to_string();
+    }
+    if raw_url.contains('?') {
+        format!("{raw_url}&range={range_val}")
+    } else {
+        format!("{raw_url}?range={range_val}")
+    }
+}
+
 enum RangeCheck {
     Ok,
     Rejected(String),
@@ -483,25 +559,24 @@ fn append_po_token(url: &str, pot: &str) -> String {
     }
 }
 
-/// 64 KiB Range GET validation matching Nugget's `StreamResolver.validateStream`.
-/// Distinguishes explicit HTTP 403 / non-media rejections from transient timeouts.
 async fn validate_stream_range(
-    http: &reqwest::Client,
+    _http: &reqwest::Client,
     url: &str,
     user_agent: &str,
+    client_name: &str,
     po_cache: &PoTokenCache,
 ) -> RangeCheck {
-    let resp = http
-        .get(url)
-        .timeout(Duration::from_secs(6))
-        .header("Range", "bytes=0-65535")
-        .header("Accept-Encoding", "identity")
-        .header("User-Agent", user_agent)
-        .send()
-        .await;
+    static MEDIA_HTTP: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    let media_http = MEDIA_HTTP.get_or_init(build_media_http_client);
+    let probe_url = with_range_query(url, 0, Some(65_535));
+    let req = apply_client_headers(
+        media_http.get(&probe_url).timeout(Duration::from_secs(7)),
+        user_agent,
+        client_name,
+    );
 
-    match resp {
-        Ok(r) => {
+    match req.send().await {
+        Ok(mut r) => {
             let status = r.status().as_u16();
             let ct = r
                 .headers()
@@ -519,7 +594,11 @@ async fn validate_stream_range(
             if ct.starts_with("text/") {
                 return RangeCheck::Rejected(format!("ct={ct}"));
             }
-            RangeCheck::Ok
+            match r.chunk().await {
+                Ok(Some(b)) if !b.is_empty() => RangeCheck::Ok,
+                Ok(_) => RangeCheck::Rejected("empty body".into()),
+                Err(e) => RangeCheck::Rejected(format!("read error: {e}")),
+            }
         }
         Err(_) => RangeCheck::Timeout,
     }

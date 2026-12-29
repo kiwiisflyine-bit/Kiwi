@@ -6,11 +6,16 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncSeekExt, AsyncWriteExt, BufR
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::RwLock;
 
+use crate::streaming::resolver::{
+    apply_client_headers, build_media_http_client, extract_clen_from_url, with_range_query,
+};
+
 #[derive(Clone)]
 pub enum ProxyTarget {
     Remote {
         url: String,
         user_agent: String,
+        client_name: String,
         mime_type: String,
     },
     Local {
@@ -19,10 +24,8 @@ pub enum ProxyTarget {
     },
 }
 
-/// Tiny loopback HTTP Range proxy (`127.0.0.1:0`) so Android WebView and iOS WKWebView
-/// `<audio>` elements can stream:
-///   1) Remote YouTube `googlevideo.com` URLs with the exact resolving client `User-Agent` (no CORS/403!)
-///   2) Local downloaded files with full HTTP `Range` seeking support.
+const PROXY_CHUNK_SIZE: u64 = 512 * 1024;
+
 pub struct StreamProxy {
     port: u16,
     token: String,
@@ -39,7 +42,7 @@ impl StreamProxy {
         let targets: Arc<RwLock<HashMap<String, ProxyTarget>>> =
             Arc::new(RwLock::new(HashMap::new()));
         let last_status: Arc<RwLock<Option<String>>> = Arc::new(RwLock::new(None));
-        let http = reqwest::Client::builder().build()?;
+        let http = build_media_http_client();
 
         let targets_bg = Arc::clone(&targets);
         let http_bg = http.clone();
@@ -181,43 +184,52 @@ async fn handle_conn(
         ProxyTarget::Remote {
             url,
             user_agent,
+            client_name,
             mime_type,
         } => {
-            // If Android/iOS asks for a huge unbounded range like `bytes=0-3868497`,
-            // some googlevideo CDN edges return HTTP 403. Try exact range first, and if
-            // rejected with 403, automatically retry capped to a 1 MiB chunk so playback flows!
-            let requested_range = range_header
-                .clone()
-                .unwrap_or_else(|| "bytes=0-".to_string());
+            let total_opt = extract_clen_from_url(&url);
+            let (req_start, req_end_opt) = parse_requested_range(range_header.as_deref());
+            let start = match total_opt {
+                Some(t) if t > 0 => req_start.min(t - 1),
+                _ => req_start,
+            };
+            let end_opt = match (req_end_opt, total_opt) {
+                (Some(e), Some(t)) if t > 0 => Some(e.min(t - 1)),
+                (Some(e), None) => Some(e),
+                (None, Some(t)) if t > 0 => Some(t - 1),
+                (None, _) => None,
+            };
 
-            let first_resp = http
-                .get(&url)
-                .header("User-Agent", &user_agent)
-                .header("Accept-Encoding", "identity")
-                .header("Range", &requested_range)
-                .send()
-                .await;
+            // Cap each upstream chunk to 512 KiB using `&range=start-end` query param
+            // (avoids googlevideo HTTP 403 on large Range headers), while returning a
+            // standard HTTP 206 + Content-Range so <audio> streams & seeks seamlessly.
+            let chunk_end = match end_opt {
+                Some(e) => (start + PROXY_CHUNK_SIZE - 1).min(e),
+                None => start + PROXY_CHUNK_SIZE - 1,
+            };
+            let ranged_url = with_range_query(&url, start, Some(chunk_end));
+            let ct_clean = clean_media_mime(&mime_type);
 
-            let mut resp = match first_resp {
-                Ok(r) => {
-                    if r.status().as_u16() == 403 {
-                        let start = parse_range_start(&requested_range);
-                        let chunk_range = format!("bytes={start}-{}", start + 1_048_575);
-                        match http
-                            .get(&url)
-                            .header("User-Agent", &user_agent)
-                            .header("Accept-Encoding", "identity")
-                            .header("Range", &chunk_range)
-                            .send()
-                            .await
-                        {
-                            Ok(retry_r) => retry_r,
-                            Err(_) => r,
-                        }
-                    } else {
-                        r
+            let first_resp = apply_client_headers(
+                http.get(&ranged_url),
+                &user_agent,
+                &client_name,
+            )
+            .send()
+            .await;
+
+            let resp = match first_resp {
+                Ok(r) if r.status().as_u16() == 403 && start == 0 => {
+                    // Secondary fallback only from byte 0: plain GET with no range param or Range header.
+                    match apply_client_headers(http.get(&url), &user_agent, &client_name)
+                        .send()
+                        .await
+                    {
+                        Ok(plain_r) => plain_r,
+                        Err(_) => r,
                     }
                 }
+                Ok(r) => r,
                 Err(e) => {
                     *last_status.write().await = Some(format!("upstream error: {e}"));
                     let body = format!("upstream error: {e}");
@@ -230,50 +242,65 @@ async fn handle_conn(
                     return Ok(());
                 }
             };
-            let status = resp.status();
-            let reason = status.canonical_reason().unwrap_or("OK");
+
+            let status = resp.status().as_u16();
             let ct_raw = resp
                 .headers()
                 .get("content-type")
                 .and_then(|v| v.to_str().ok())
-                .unwrap_or(&mime_type)
+                .unwrap_or(&ct_clean)
                 .to_string();
             let ct = clean_media_mime(&ct_raw);
-            let cl = resp
+            let upstream_cl = resp
                 .headers()
                 .get("content-length")
                 .and_then(|v| v.to_str().ok())
-                .map(String::from);
-            let cr = resp
-                .headers()
-                .get("content-range")
-                .and_then(|v| v.to_str().ok())
-                .map(String::from);
+                .and_then(|s| s.parse::<u64>().ok());
 
             *last_status.write().await = Some(format!(
-                "HTTP {} ct={} raw_ct={} range={} cl={}",
-                status.as_u16(),
-                ct,
-                ct_raw,
+                "HTTP {status} ct={ct} raw_ct={ct_raw} range={} cl={}",
                 range_header.as_deref().unwrap_or("none"),
-                cl.as_deref().unwrap_or("?")
+                upstream_cl.map(|n| n.to_string()).unwrap_or_else(|| "?".into())
             ));
 
-            let mut head = format!(
-                "HTTP/1.1 {} {reason}\r\nContent-Type: {ct}\r\nAccept-Ranges: bytes\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n",
-                status.as_u16()
+            if !(200..=299).contains(&status) || ct.starts_with("text/") {
+                let err_body = resp.bytes().await.unwrap_or_default();
+                let out_status = if (200..=299).contains(&status) { 502 } else { status };
+                let head = format!(
+                    "HTTP/1.1 {out_status} Error\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n",
+                    err_body.len()
+                );
+                let _ = writer.write_all(head.as_bytes()).await;
+                let _ = writer.write_all(&err_body).await;
+                return Ok(());
+            }
+
+            let mut resp = resp;
+            let body_len = upstream_cl.unwrap_or_else(|| chunk_end.saturating_sub(start) + 1);
+            let resp_end = start + body_len.saturating_sub(1);
+            let (out_status, out_reason, cr_line) = if let Some(total) = total_opt {
+                (
+                    206u16,
+                    "Partial Content",
+                    format!("Content-Range: bytes {start}-{resp_end}/{total}\r\n"),
+                )
+            } else if range_header.is_some() {
+                (
+                    206u16,
+                    "Partial Content",
+                    format!("Content-Range: bytes {start}-{resp_end}/*\r\n"),
+                )
+            } else {
+                (200u16, "OK", String::new())
+            };
+
+            let head = format!(
+                "HTTP/1.1 {out_status} {out_reason}\r\nContent-Type: {ct}\r\nAccept-Ranges: bytes\r\n{cr_line}Content-Length: {body_len}\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n"
             );
-            if let Some(len) = cl {
-                head.push_str(&format!("Content-Length: {len}\r\n"));
-            }
-            if let Some(range) = cr {
-                head.push_str(&format!("Content-Range: {range}\r\n"));
-            }
-            head.push_str("\r\n");
             writer.write_all(head.as_bytes()).await?;
 
             if method != "HEAD" {
-                while let Some(chunk) = resp.chunk().await? {
+                while let Ok(Some(chunk)) = resp.chunk().await {
                     if writer.write_all(&chunk).await.is_err() {
                         break;
                     }
@@ -321,12 +348,14 @@ async fn handle_conn(
     Ok(())
 }
 
-fn parse_range_start(header: &str) -> u64 {
-    header
-        .strip_prefix("bytes=")
-        .and_then(|s| s.split_once('-'))
-        .and_then(|(s, _)| s.trim().parse::<u64>().ok())
-        .unwrap_or(0)
+fn parse_requested_range(header: Option<&str>) -> (u64, Option<u64>) {
+    let Some(spec) = header.and_then(|h| h.strip_prefix("bytes=")) else {
+        return (0, None);
+    };
+    let (s, e) = spec.split_once('-').unwrap_or((spec, ""));
+    let start = s.trim().parse::<u64>().unwrap_or(0);
+    let end = e.trim().parse::<u64>().ok();
+    (start, end)
 }
 
 fn parse_range(header: Option<&str>, total: u64) -> (u64, u64, bool) {

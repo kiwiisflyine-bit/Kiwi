@@ -471,6 +471,9 @@ async fn resolve_playback(
         state.is_premium_stream_active().await || settings.audio_quality == "aac256";
     let skip = exclude_clients.unwrap_or_default();
     let bypass = force_fresh.unwrap_or(false);
+    if bypass {
+        state.stream_cache.clear().await;
+    }
 
     let resolved = StreamResolver::resolve(
         &video_id,
@@ -500,6 +503,7 @@ async fn resolve_playback(
                 ProxyTarget::Remote {
                     url: resolved.stream_url.clone(),
                     user_agent: resolved.user_agent.clone(),
+                    client_name: resolved.client_name.clone(),
                     mime_type: resolved.mime_type.clone(),
                 },
             )
@@ -541,8 +545,8 @@ async fn download_song(
     let mut last_err = String::from("Download failed");
     let _ = state.db.upsert_song(&song);
 
-    // Retry up to 3 different clients if a download URL returns 403 or drops mid-stream.
-    for _ in 0..3 {
+    // Retry across different clients if a download URL returns 403 or drops mid-stream.
+    for _ in 0..5 {
         let resolved = match StreamResolver::resolve(
             &song.id,
             &state.stream_client,
@@ -569,7 +573,6 @@ async fn download_song(
         match state
             .downloads
             .download_stream(
-                state.stream_client.http(),
                 &resolved,
                 &song.title,
                 &song.artist,

@@ -6,19 +6,26 @@ use tokio::io::AsyncWriteExt;
 
 use crate::db::Database;
 use crate::models::DownloadEntry;
+use crate::streaming::resolver::{
+    apply_client_headers, build_media_http_client, extract_clen_from_url, with_range_query,
+};
 use crate::streaming::ResolvedStream;
 
-const CHUNK_SIZE: u64 = 1024 * 1024; // 1 MiB chunks avoid throttling & body decode drops.
+const CHUNK_SIZE: u64 = 512 * 1024;
 const MAX_CHUNK_RETRIES: u32 = 3;
 
 pub struct DownloadManager {
     dir: PathBuf,
+    http: reqwest::Client,
 }
 
 impl DownloadManager {
     pub fn new(dir: PathBuf) -> Self {
         let _ = std::fs::create_dir_all(&dir);
-        Self { dir }
+        Self {
+            dir,
+            http: build_media_http_client(),
+        }
     }
 
     #[allow(dead_code)]
@@ -53,14 +60,8 @@ impl DownloadManager {
         cleaned.chars().take(64).collect()
     }
 
-    fn parse_total_from_content_range(header: &str) -> Option<u64> {
-        let (_, total_part) = header.split_once('/')?;
-        total_part.trim().parse::<u64>().ok()
-    }
-
     pub async fn download_stream(
         &self,
-        http: &reqwest::Client,
         stream: &ResolvedStream,
         title: &str,
         artist: &str,
@@ -74,125 +75,32 @@ impl DownloadManager {
         let final_path = self.dir.join(format!("{safe_id}.{ext}"));
         let part_path = self.dir.join(format!("{safe_id}.{ext}.part"));
 
-        let mut file = tokio::fs::File::create(&part_path).await?;
-        let mut offset: u64 = 0;
-        let mut total_size: Option<u64> = None;
+        let clen = extract_clen_from_url(&stream.stream_url);
+        let res = self
+            .download_chunked_query(stream, &part_path, clen)
+            .await;
 
-        loop {
-            let end = match total_size {
-                Some(t) => (offset + CHUNK_SIZE - 1).min(t.saturating_sub(1)),
-                None => offset + CHUNK_SIZE - 1,
-            };
-            let range_hdr = format!("bytes={offset}-{end}");
-
-            let mut chunk_bytes: Option<Vec<u8>> = None;
-            let mut last_err: Option<String> = None;
-
-            for attempt in 0..MAX_CHUNK_RETRIES {
-                let res = http
-                    .get(&stream.stream_url)
-                    .timeout(Duration::from_secs(25))
-                    .header("User-Agent", &stream.user_agent)
-                    .header("Accept-Encoding", "identity")
-                    .header("Range", &range_hdr)
-                    .send()
-                    .await;
-
-                match res {
-                    Ok(resp) => {
-                        let status = resp.status().as_u16();
-                        let ct = resp
-                            .headers()
-                            .get("content-type")
-                            .and_then(|v| v.to_str().ok())
-                            .unwrap_or("")
-                            .to_lowercase();
-
-                        if status == 416 && offset > 0 {
-                            // Reached exact end of file.
-                            total_size = Some(offset);
-                            chunk_bytes = Some(Vec::new());
-                            break;
-                        }
-                        if !(200..=299).contains(&status) {
-                            last_err = Some(format!("HTTP {status}"));
-                            if status == 403 {
-                                // Don't retry 403 on the same URL — caller should try next client.
-                                let _ = tokio::fs::remove_file(&part_path).await;
-                                return Err(anyhow!(
-                                    "Download HTTP 403 ({} itag={})",
-                                    stream.client_name,
-                                    stream.itag
-                                ));
-                            }
-                        } else if ct.starts_with("text/") {
-                            let _ = tokio::fs::remove_file(&part_path).await;
-                            return Err(anyhow!("Upstream returned non-media content-type: {ct}"));
-                        } else {
-                            if total_size.is_none() {
-                                if let Some(cr) = resp
-                                    .headers()
-                                    .get("content-range")
-                                    .and_then(|v| v.to_str().ok())
-                                {
-                                    total_size = Self::parse_total_from_content_range(cr);
-                                } else if status == 200 {
-                                    total_size = resp.content_length();
-                                }
-                            }
-
-                            match resp.bytes().await {
-                                Ok(b) => {
-                                    // If server ignored Range and returned 200 with full body, mark complete.
-                                    if status == 200 && offset == 0 {
-                                        total_size = Some(b.len() as u64);
-                                    }
-                                    chunk_bytes = Some(b.to_vec());
-                                    break;
-                                }
-                                Err(e) => {
-                                    last_err = Some(format!("read chunk failed: {e}"));
-                                }
-                            }
-                        }
-                    }
-                    Err(e) => {
-                        last_err = Some(format!("request failed: {e}"));
+        let total_written = match res {
+            Ok(n) => n,
+            Err(chunk_err) => {
+                // Fallback: single plain GET without range query or Range header.
+                match self.download_plain(stream, &part_path).await {
+                    Ok(n) => n,
+                    Err(plain_err) => {
+                        let _ = tokio::fs::remove_file(&part_path).await;
+                        return Err(anyhow!(
+                            "{} | plain: {}",
+                            chunk_err,
+                            plain_err
+                        ));
                     }
                 }
-
-                if attempt + 1 < MAX_CHUNK_RETRIES {
-                    tokio::time::sleep(Duration::from_millis(300 * (attempt as u64 + 1))).await;
-                }
             }
+        };
 
-            let Some(bytes) = chunk_bytes else {
-                let _ = tokio::fs::remove_file(&part_path).await;
-                return Err(anyhow!(
-                    "Download failed at byte {offset}: {}",
-                    last_err.unwrap_or_else(|| "unknown error".into())
-                ));
-            };
-
-            if bytes.is_empty() {
-                break;
-            }
-            file.write_all(&bytes).await?;
-            offset += bytes.len() as u64;
-
-            if let Some(t) = total_size {
-                if offset >= t {
-                    break;
-                }
-            }
-        }
-
-        file.flush().await?;
-        drop(file);
-
-        if offset < 1024 {
+        if total_written < 1024 {
             let _ = tokio::fs::remove_file(&part_path).await;
-            return Err(anyhow!("Downloaded file too small ({offset} bytes)"));
+            return Err(anyhow!("Downloaded file too small ({total_written} bytes)"));
         }
 
         tokio::fs::rename(&part_path, &final_path).await?;
@@ -211,13 +119,150 @@ impl DownloadManager {
             duration_seconds: stream.duration_seconds,
             file_path: final_path.to_string_lossy().to_string(),
             mime_type: stream.mime_type.clone(),
-            file_size: offset,
+            file_size: total_written,
             itag: stream.itag,
             bitrate: stream.bitrate,
             created_at,
         };
         db.save_download(&entry)?;
         Ok(entry)
+    }
+
+    async fn download_chunked_query(
+        &self,
+        stream: &ResolvedStream,
+        part_path: &Path,
+        total_hint: Option<u64>,
+    ) -> Result<u64> {
+        let mut file = tokio::fs::File::create(part_path).await?;
+        let mut offset: u64 = 0;
+
+        loop {
+            let end = match total_hint {
+                Some(t) if t > 0 => (offset + CHUNK_SIZE - 1).min(t - 1),
+                _ => offset + CHUNK_SIZE - 1,
+            };
+            let ranged_url = with_range_query(&stream.stream_url, offset, Some(end));
+            let expected_len = end.saturating_sub(offset).saturating_add(1);
+
+            let mut chunk_bytes: Option<Vec<u8>> = None;
+            let mut last_err = String::new();
+
+            for attempt in 0..MAX_CHUNK_RETRIES {
+                let req = apply_client_headers(
+                    self.http
+                        .get(&ranged_url)
+                        .timeout(Duration::from_secs(20)),
+                    &stream.user_agent,
+                    &stream.client_name,
+                );
+
+                match req.send().await {
+                    Ok(resp) => {
+                        let status = resp.status().as_u16();
+                        let ct = resp
+                            .headers()
+                            .get("content-type")
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or("")
+                            .to_lowercase();
+
+                        if status == 416 && offset > 0 {
+                            chunk_bytes = Some(Vec::new());
+                            break;
+                        }
+                        if status == 403 {
+                            return Err(anyhow!(
+                                "HTTP 403 ({} itag={})",
+                                stream.client_name,
+                                stream.itag
+                            ));
+                        }
+                        if !(200..=299).contains(&status) {
+                            last_err = format!("HTTP {status}");
+                        } else if ct.starts_with("text/") {
+                            return Err(anyhow!("non-media content-type: {ct}"));
+                        } else {
+                            match resp.bytes().await {
+                                Ok(b) => {
+                                    chunk_bytes = Some(b.to_vec());
+                                    break;
+                                }
+                                Err(e) => {
+                                    last_err = format!("chunk body error ({} bytes exp): {e}", expected_len);
+                                }
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        last_err = format!("request error: {e}");
+                    }
+                }
+
+                if attempt + 1 < MAX_CHUNK_RETRIES {
+                    tokio::time::sleep(Duration::from_millis(250 * (attempt as u64 + 1))).await;
+                }
+            }
+
+            let Some(bytes) = chunk_bytes else {
+                return Err(anyhow!(
+                    "chunk failed at byte {offset} ({} itag={}): {last_err}",
+                    stream.client_name,
+                    stream.itag
+                ));
+            };
+
+            if bytes.is_empty() {
+                break;
+            }
+            let n = bytes.len() as u64;
+            file.write_all(&bytes).await?;
+            offset += n;
+
+            if let Some(t) = total_hint {
+                if offset >= t {
+                    break;
+                }
+            } else if n < expected_len {
+                break;
+            }
+        }
+
+        file.flush().await?;
+        Ok(offset)
+    }
+
+    async fn download_plain(&self, stream: &ResolvedStream, part_path: &Path) -> Result<u64> {
+        let req = apply_client_headers(
+            self.http
+                .get(&stream.stream_url)
+                .timeout(Duration::from_secs(60)),
+            &stream.user_agent,
+            &stream.client_name,
+        );
+        let mut resp = req.send().await?;
+        let status = resp.status().as_u16();
+        let ct = resp
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_lowercase();
+        if !(200..=299).contains(&status) {
+            return Err(anyhow!("HTTP {status} ({} itag={})", stream.client_name, stream.itag));
+        }
+        if ct.starts_with("text/") {
+            return Err(anyhow!("non-media content-type: {ct}"));
+        }
+
+        let mut file = tokio::fs::File::create(part_path).await?;
+        let mut total: u64 = 0;
+        while let Some(chunk) = resp.chunk().await? {
+            file.write_all(&chunk).await?;
+            total += chunk.len() as u64;
+        }
+        file.flush().await?;
+        Ok(total)
     }
 
     pub fn remove_file(path: &str) {
