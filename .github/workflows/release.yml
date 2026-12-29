@@ -1,4 +1,4 @@
-name: Kiwi Release (Android & iOS)
+name: Release
 
 on:
   workflow_dispatch:
@@ -28,7 +28,7 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
-      - name: Install Android SDK & NDK (using preinstalled cmdline-tools)
+      - name: Install Android SDK and NDK
         run: |
           SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
           SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
@@ -52,7 +52,7 @@ jobs:
           npx tauri icon src-tauri/icons/icon.png
           python3 scripts/patch_android.py
       - run: npx tauri android build --apk --target aarch64
-      - name: Align and sign Android APK
+      - name: Sign Android APK
         run: |
           set -euo pipefail
           mkdir -p build
@@ -83,8 +83,6 @@ jobs:
 
   build-ios:
     name: Release iOS IPA
-    # Kept as macos-15-intel (matching Nugget's nightly.yml) to avoid long queues.
-    # Switch to macos-26 if you want exact parity with Nugget's release.yml.
     runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
@@ -101,7 +99,7 @@ jobs:
         with:
           workspaces: src-tauri
       - run: npm install
-      - name: Install prebuilt xcodegen
+      - name: Install xcodegen
         run: |
           set -euo pipefail
           if ! command -v xcodegen >/dev/null 2>&1; then
@@ -121,7 +119,6 @@ jobs:
             cat > "$SHIM_DIR/brew" <<'EOF'
           #!/bin/sh
           if echo "$*" | grep -qE "libimobiledevice|ios-deploy"; then
-            echo "[CI shim] Skipping unneeded brew command: brew $*"
             exit 0
           fi
           exec /usr/local/bin/brew "$@"

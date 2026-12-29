@@ -1,4 +1,4 @@
-name: Kiwi Nightly Build (Android & iOS)
+name: Nightly Build
 
 on:
   push:
@@ -26,13 +26,13 @@ jobs:
         with:
           node-version: 22
 
-      - name: Setup Java (JDK 17)
+      - name: Setup Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
 
-      - name: Install Android SDK & NDK (using preinstalled cmdline-tools)
+      - name: Install Android SDK and NDK
         run: |
           SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
           SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
@@ -43,7 +43,7 @@ jobs:
           echo "NDK_HOME=$SDK_ROOT/ndk/26.3.11579264" >> "$GITHUB_ENV"
           echo "ANDROID_NDK_HOME=$SDK_ROOT/ndk/26.3.11579264" >> "$GITHUB_ENV"
 
-      - name: Setup Rust stable (Android targets)
+      - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
@@ -65,13 +65,13 @@ jobs:
       - name: Generate Android icons
         run: npx tauri icon src-tauri/icons/icon.png
 
-      - name: Patch AndroidManifest & install native Google Sign-In WebView
+      - name: Patch Android project
         run: python3 scripts/patch_android.py
 
-      - name: Build Android APK (arm64 release)
+      - name: Build Android APK
         run: npx tauri android build --apk --target aarch64
 
-      - name: Align and sign Android APK (required for Android installation)
+      - name: Sign Android APK
         run: |
           set -euo pipefail
           mkdir -p build
@@ -94,7 +94,6 @@ jobs:
               -dname "CN=Kiwi Personal,O=Kiwi,C=US"
           fi
 
-          # Zipalign & sign with v1+v2+v3 schemes so Android installs cleanly.
           "$BUILD_TOOLS/zipalign" -p -f 4 "$SRC_APK" build/Kiwi-aligned.apk
           "$BUILD_TOOLS/apksigner" sign \
             --ks "$KEYSTORE" \
@@ -114,7 +113,6 @@ jobs:
 
   build-ios:
     name: Build iOS IPA
-    # Same runs-on as Nugget's nightly.yml to avoid long macOS queues.
     runs-on: macos-15-intel
     steps:
       - name: Checkout repository
@@ -130,7 +128,7 @@ jobs:
         with:
           node-version: 22
 
-      - name: Setup Rust stable (iOS targets)
+      - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios
@@ -143,7 +141,7 @@ jobs:
       - name: Install Tauri CLI
         run: npm install
 
-      - name: Install prebuilt xcodegen (skips 20min Homebrew source builds on Intel)
+      - name: Install xcodegen
         run: |
           set -euo pipefail
           if ! command -v xcodegen >/dev/null 2>&1; then
@@ -156,19 +154,15 @@ jobs:
           fi
           xcodegen --version
 
-      - name: Initialize Tauri iOS project (skip unneeded libimobiledevice brew build)
+      - name: Initialize Tauri iOS project
         run: |
           set -euo pipefail
           if [ ! -d "src-tauri/gen/apple" ]; then
-            # Provide a scoped shim ONLY for `tauri ios init` so it does not spend
-            # 13+ minutes compiling openssl@4 + libimobiledevice from source on Intel
-            # (libimobiledevice is only for USB-connected iPhones, not CI compilation).
             SHIM_DIR="$RUNNER_TEMP/tauri-init-shims"
             mkdir -p "$SHIM_DIR"
             cat > "$SHIM_DIR/brew" <<'EOF'
           #!/bin/sh
           if echo "$*" | grep -qE "libimobiledevice|ios-deploy"; then
-            echo "[CI shim] Skipping unneeded brew command: brew $*"
             exit 0
           fi
           exec /usr/local/bin/brew "$@"
@@ -180,7 +174,7 @@ jobs:
       - name: Generate iOS icons
         run: npx tauri icon src-tauri/icons/icon.png
 
-      - name: Build unsigned iOS IPA
+      - name: Build iOS IPA
         run: |
           chmod +x ./build_ipa.sh
           ./build_ipa.sh
