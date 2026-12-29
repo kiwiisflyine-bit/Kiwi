@@ -330,7 +330,9 @@ impl StreamResolver {
             let response = match inner_tube.player(video_id, None, client, &options).await {
                 Ok(r) => r,
                 Err(e) => {
-                    errors.push(format!("{tag}/{}: {e}", client.client_name));
+                    let msg = e.to_string();
+                    let short: String = msg.chars().take(120).collect();
+                    errors.push(format!("{tag}/{}: {short}", client.client_name));
                     continue;
                 }
             };
@@ -544,6 +546,52 @@ pub fn with_range_query(raw_url: &str, start: u64, end: Option<u64>) -> String {
     }
 }
 
+pub async fn fetch_range_with_fallback(
+    http: &reqwest::Client,
+    url: &str,
+    user_agent: &str,
+    client_name: &str,
+    start: u64,
+    end: Option<u64>,
+    timeout: Duration,
+) -> Result<reqwest::Response, reqwest::Error> {
+    // 1. Try `&range=start-end` query param (preferred by googlevideo edges).
+    let ranged_url = with_range_query(url, start, end);
+    let first = apply_client_headers(
+        http.get(&ranged_url).timeout(timeout),
+        user_agent,
+        client_name,
+    )
+    .send()
+    .await?;
+
+    if first.status().as_u16() != 403 {
+        return Ok(first);
+    }
+
+    // 2. Retry original URL with standard HTTP `Range:` header.
+    let range_hdr = match end {
+        Some(e) => format!("bytes={start}-{e}"),
+        None => format!("bytes={start}-"),
+    };
+    let second = apply_client_headers(
+        http.get(url).timeout(timeout).header("Range", range_hdr),
+        user_agent,
+        client_name,
+    )
+    .send()
+    .await?;
+
+    if second.status().as_u16() != 403 || start > 0 {
+        return Ok(second);
+    }
+
+    // 3. Final fallback from byte 0: plain GET with no range at all.
+    apply_client_headers(http.get(url).timeout(timeout), user_agent, client_name)
+        .send()
+        .await
+}
+
 enum RangeCheck {
     Ok,
     Rejected(String),
@@ -568,14 +616,18 @@ async fn validate_stream_range(
 ) -> RangeCheck {
     static MEDIA_HTTP: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
     let media_http = MEDIA_HTTP.get_or_init(build_media_http_client);
-    let probe_url = with_range_query(url, 0, Some(65_535));
-    let req = apply_client_headers(
-        media_http.get(&probe_url).timeout(Duration::from_secs(7)),
+    let res = fetch_range_with_fallback(
+        media_http,
+        url,
         user_agent,
         client_name,
-    );
+        0,
+        Some(65_535),
+        Duration::from_secs(7),
+    )
+    .await;
 
-    match req.send().await {
+    match res {
         Ok(mut r) => {
             let status = r.status().as_u16();
             let ct = r

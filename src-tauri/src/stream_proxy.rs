@@ -1,13 +1,14 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncSeekExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::RwLock;
 
 use crate::streaming::resolver::{
-    apply_client_headers, build_media_http_client, extract_clen_from_url, with_range_query,
+    build_media_http_client, extract_clen_from_url, fetch_range_with_fallback,
 };
 
 #[derive(Clone)]
@@ -24,7 +25,8 @@ pub enum ProxyTarget {
     },
 }
 
-const PROXY_CHUNK_SIZE: u64 = 512 * 1024;
+const PROXY_CHUNK_SIZE: u64 = 1024 * 1024; // 1 MiB upstream chunks piped seamlessly into one HTTP response.
+const MAX_CHUNK_RETRIES: u32 = 3;
 
 pub struct StreamProxy {
     port: u16,
@@ -96,7 +98,6 @@ impl StreamProxy {
 }
 
 fn clean_media_mime(raw: &str) -> String {
-    // Strip `; codecs="..."` so Android WebView MediaPlayer accepts the stream cleanly.
     let base = raw.split(';').next().unwrap_or(raw).trim().to_lowercase();
     match base.as_str() {
         "audio/mp4" | "audio/x-m4a" | "audio/m4a" => "audio/mp4".to_string(),
@@ -199,36 +200,50 @@ async fn handle_conn(
                 (None, Some(t)) if t > 0 => Some(t - 1),
                 (None, _) => None,
             };
+            let ct_clean = clean_media_mime(&mime_type);
 
-            // Cap each upstream chunk to 512 KiB using `&range=start-end` query param
-            // (avoids googlevideo HTTP 403 on large Range headers), while returning a
-            // standard HTTP 206 + Content-Range so <audio> streams & seeks seamlessly.
-            let chunk_end = match end_opt {
+            // Fast path for HEAD requests (instant metadata without downloading audio bytes).
+            if method == "HEAD" {
+                let head = if let Some(total) = total_opt {
+                    if range_header.is_some() {
+                        let e = end_opt.unwrap_or(total.saturating_sub(1));
+                        let len = e.saturating_sub(start).saturating_add(1);
+                        format!(
+                            "HTTP/1.1 206 Partial Content\r\nContent-Type: {ct_clean}\r\nAccept-Ranges: bytes\r\nContent-Range: bytes {start}-{e}/{total}\r\nContent-Length: {len}\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n"
+                        )
+                    } else {
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: {ct_clean}\r\nAccept-Ranges: bytes\r\nContent-Length: {total}\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n"
+                        )
+                    }
+                } else {
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: {ct_clean}\r\nAccept-Ranges: bytes\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n"
+                    )
+                };
+                writer.write_all(head.as_bytes()).await?;
+                let _ = writer.flush().await;
+                return Ok(());
+            }
+
+            // First chunk validates upstream availability before writing HTTP response headers.
+            let first_chunk_end = match end_opt {
                 Some(e) => (start + PROXY_CHUNK_SIZE - 1).min(e),
                 None => start + PROXY_CHUNK_SIZE - 1,
             };
-            let ranged_url = with_range_query(&url, start, Some(chunk_end));
-            let ct_clean = clean_media_mime(&mime_type);
 
-            let first_resp = apply_client_headers(
-                http.get(&ranged_url),
+            let first_resp = fetch_range_with_fallback(
+                &http,
+                &url,
                 &user_agent,
                 &client_name,
+                start,
+                Some(first_chunk_end),
+                Duration::from_secs(15),
             )
-            .send()
             .await;
 
             let resp = match first_resp {
-                Ok(r) if r.status().as_u16() == 403 && start == 0 => {
-                    // Secondary fallback only from byte 0: plain GET with no range param or Range header.
-                    match apply_client_headers(http.get(&url), &user_agent, &client_name)
-                        .send()
-                        .await
-                    {
-                        Ok(plain_r) => plain_r,
-                        Err(_) => r,
-                    }
-                }
                 Ok(r) => r,
                 Err(e) => {
                     *last_status.write().await = Some(format!("upstream error: {e}"));
@@ -257,13 +272,12 @@ async fn handle_conn(
                 .and_then(|v| v.to_str().ok())
                 .and_then(|s| s.parse::<u64>().ok());
 
-            *last_status.write().await = Some(format!(
-                "HTTP {status} ct={ct} raw_ct={ct_raw} range={} cl={}",
-                range_header.as_deref().unwrap_or("none"),
-                upstream_cl.map(|n| n.to_string()).unwrap_or_else(|| "?".into())
-            ));
-
             if !(200..=299).contains(&status) || ct.starts_with("text/") {
+                *last_status.write().await = Some(format!(
+                    "HTTP {status} ct={ct} raw_ct={ct_raw} range={} cl={}",
+                    range_header.as_deref().unwrap_or("none"),
+                    upstream_cl.map(|n| n.to_string()).unwrap_or_else(|| "?".into())
+                ));
                 let err_body = resp.bytes().await.unwrap_or_default();
                 let out_status = if (200..=299).contains(&status) { 502 } else { status };
                 let head = format!(
@@ -275,39 +289,171 @@ async fn handle_conn(
                 return Ok(());
             }
 
-            let mut resp = resp;
-            let body_len = upstream_cl.unwrap_or_else(|| chunk_end.saturating_sub(start) + 1);
-            let resp_end = start + body_len.saturating_sub(1);
-            let is_full_body = start == 0
-                && total_opt.is_some_and(|total| body_len >= total)
-                && range_header.is_none();
-            let (out_status, out_reason, cr_line) = if is_full_body {
-                (200u16, "OK", String::new())
-            } else if let Some(total) = total_opt {
-                let clamped_end = resp_end.min(total.saturating_sub(1));
+            // Determine whether the upstream already returned the full file (plain GET fallback).
+            let full_from_plain = total_opt.is_some_and(|t| upstream_cl.is_some_and(|cl| cl >= t))
+                && start == 0;
+
+            let (out_status, out_reason, cr_line, len_line) = if let Some(total) = total_opt {
+                if range_header.is_some() {
+                    let e = end_opt.unwrap_or(total.saturating_sub(1));
+                    let len = e.saturating_sub(start).saturating_add(1);
+                    (
+                        206u16,
+                        "Partial Content",
+                        format!("Content-Range: bytes {start}-{e}/{total}\r\n"),
+                        format!("Content-Length: {len}\r\n"),
+                    )
+                } else {
+                    (
+                        200u16,
+                        "OK",
+                        String::new(),
+                        format!("Content-Length: {total}\r\n"),
+                    )
+                }
+            } else if full_from_plain {
                 (
-                    206u16,
-                    "Partial Content",
-                    format!("Content-Range: bytes {start}-{clamped_end}/{total}\r\n"),
+                    200u16,
+                    "OK",
+                    String::new(),
+                    upstream_cl
+                        .map(|n| format!("Content-Length: {n}\r\n"))
+                        .unwrap_or_default(),
                 )
-            } else if range_header.is_some() {
+            } else if let Some(e) = req_end_opt {
+                let len = e.saturating_sub(start).saturating_add(1);
                 (
                     206u16,
                     "Partial Content",
-                    format!("Content-Range: bytes {start}-{resp_end}/*\r\n"),
+                    format!("Content-Range: bytes {start}-{e}/*\r\n"),
+                    format!("Content-Length: {len}\r\n"),
                 )
             } else {
-                (200u16, "OK", String::new())
+                (200u16, "OK", String::new(), String::new())
             };
 
-            let head = format!(
-                "HTTP/1.1 {out_status} {out_reason}\r\nContent-Type: {ct}\r\nAccept-Ranges: bytes\r\n{cr_line}Content-Length: {body_len}\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n"
-            );
-            writer.write_all(head.as_bytes()).await?;
+            *last_status.write().await = Some(format!(
+                "HTTP {out_status} ct={ct} range={}",
+                range_header.as_deref().unwrap_or("none")
+            ));
 
-            if method != "HEAD" {
-                while let Ok(Some(chunk)) = resp.chunk().await {
-                    if writer.write_all(&chunk).await.is_err() {
+            let head = format!(
+                "HTTP/1.1 {out_status} {out_reason}\r\nContent-Type: {ct}\r\nAccept-Ranges: bytes\r\n{cr_line}{len_line}Access-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n"
+            );
+            if writer.write_all(head.as_bytes()).await.is_err() {
+                return Ok(());
+            }
+
+            // Stream the first chunk directly to the player.
+            let mut resp = resp;
+            let mut cursor = start;
+            let target_end_opt = end_opt;
+            while let Ok(Some(chunk)) = resp.chunk().await {
+                if chunk.is_empty() {
+                    continue;
+                }
+                let to_write = if let Some(e) = target_end_opt {
+                    let rem = e.saturating_add(1).saturating_sub(cursor) as usize;
+                    if rem == 0 {
+                        break;
+                    }
+                    &chunk[..chunk.len().min(rem)]
+                } else {
+                    &chunk[..]
+                };
+                if writer.write_all(to_write).await.is_err() {
+                    // Client disconnected (seeked or skipped) — stop cleanly!
+                    return Ok(());
+                }
+                cursor += to_write.len() as u64;
+                if target_end_opt.is_some_and(|e| cursor > e) {
+                    let _ = writer.flush().await;
+                    return Ok(());
+                }
+            }
+
+            // Seamlessly keep piping subsequent 1 MiB chunks over this SAME HTTP response
+            // until the entire requested range (or EOF) is delivered.
+            if !full_from_plain {
+                while target_end_opt.is_none_or(|e| cursor <= e) {
+                    let next_end = match target_end_opt {
+                        Some(e) => (cursor + PROXY_CHUNK_SIZE - 1).min(e),
+                        None => cursor + PROXY_CHUNK_SIZE - 1,
+                    };
+                    let mut fetched: Option<reqwest::Response> = None;
+                    for attempt in 0..MAX_CHUNK_RETRIES {
+                        match fetch_range_with_fallback(
+                            &http,
+                            &url,
+                            &user_agent,
+                            &client_name,
+                            cursor,
+                            Some(next_end),
+                            Duration::from_secs(20),
+                        )
+                        .await
+                        {
+                            Ok(r) if (200..=299).contains(&r.status().as_u16()) => {
+                                let c = r
+                                    .headers()
+                                    .get("content-type")
+                                    .and_then(|v| v.to_str().ok())
+                                    .unwrap_or("")
+                                    .to_lowercase();
+                                if !c.starts_with("text/") {
+                                    fetched = Some(r);
+                                    break;
+                                }
+                                *last_status.write().await = Some(format!("mid-stream ct={c} at {cursor}"));
+                                break;
+                            }
+                            Ok(r) => {
+                                let s = r.status().as_u16();
+                                if s == 416 {
+                                    let _ = writer.flush().await;
+                                    return Ok(());
+                                }
+                                *last_status.write().await = Some(format!("HTTP {s} mid-stream at {cursor}"));
+                                if s == 403 {
+                                    break;
+                                }
+                            }
+                            Err(e) => {
+                                *last_status.write().await = Some(format!("mid-stream err at {cursor}: {e}"));
+                            }
+                        }
+                        if attempt + 1 < MAX_CHUNK_RETRIES {
+                            tokio::time::sleep(Duration::from_millis(200 * (attempt as u64 + 1))).await;
+                        }
+                    }
+
+                    let Some(mut next_resp) = fetched else {
+                        break;
+                    };
+                    let before = cursor;
+                    while let Ok(Some(chunk)) = next_resp.chunk().await {
+                        if chunk.is_empty() {
+                            continue;
+                        }
+                        let to_write = if let Some(e) = target_end_opt {
+                            let rem = e.saturating_add(1).saturating_sub(cursor) as usize;
+                            if rem == 0 {
+                                break;
+                            }
+                            &chunk[..chunk.len().min(rem)]
+                        } else {
+                            &chunk[..]
+                        };
+                        if writer.write_all(to_write).await.is_err() {
+                            return Ok(());
+                        }
+                        cursor += to_write.len() as u64;
+                        if target_end_opt.is_some_and(|e| cursor > e) {
+                            break;
+                        }
+                    }
+                    // Stop if upstream returned 0 new bytes (EOF).
+                    if cursor == before {
                         break;
                     }
                 }

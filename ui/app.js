@@ -25,6 +25,10 @@
     currentPlaylistId: null,
     currentPlaybackInfo: null,
     excludedClients: [],
+    isSeeking: false,
+    resumeAt: 0,
+    freshRetried: false,
+    playSeq: 0,
     subviewSongs: [],
     loginKind: "primary",
     sessionId: Math.random().toString(36).slice(2, 14),
@@ -665,15 +669,24 @@
     await playSong(list[index]);
   }
 
-  async function playSong(song, excludedClients = []) {
+  async function playSong(song, excludedClients = [], opts = {}) {
     if (!song) return;
-    if (excludedClients.length === 0) {
+    const isRetry = !!opts.isRetry;
+    const resumeAt = Number(opts.resumeAt) || 0;
+    const seq = ++state.playSeq;
+
+    if (excludedClients.length === 0 && !isRetry) {
       state.currentSong = song;
       state.excludedClients = [];
+      state.freshRetried = false;
+      state.resumeAt = 0;
+    } else if (resumeAt > 0) {
+      state.resumeAt = resumeAt;
     }
+
     $("mini-player").classList.remove("hidden");
     $("mini-title").textContent = song.title;
-    $("mini-artist").textContent = excludedClients.length ? "Retrying stream..." : "Loading...";
+    $("mini-artist").textContent = isRetry || excludedClients.length ? "Retrying stream..." : "Loading...";
     $("fp-title").textContent = song.title;
     $("fp-artist").textContent = song.artist;
     updatePlayerArtwork(song.thumbnail_url);
@@ -695,23 +708,48 @@
         artist: song.artist,
         thumbnailUrl: song.thumbnail_url || null,
         excludeClients: excludedClients,
-        forceFresh: excludedClients.length > 0,
+        forceFresh: isRetry || excludedClients.length > 0,
       });
+      if (seq !== state.playSeq) return;
+
       state.currentPlaybackInfo = info;
       const initDur = effectiveDuration();
-      $("fp-cur").textContent = "0:00";
+      const targetPos = resumeAt > 0 ? Math.min(resumeAt, initDur > 1 ? initDur - 1 : resumeAt) : 0;
+      const initPct = initDur > 0 ? Math.min(100, (targetPos / initDur) * 100) : 0;
+      $("fp-cur").textContent = fmtTime(targetPos);
       $("fp-dur").textContent = fmtTime(initDur);
-      $("fp-seek").value = 0;
-      setSeekFill(0);
+      $("fp-seek").value = initPct;
+      setSeekFill(initPct);
+
       audio.src = info.stream_url;
+      if (targetPos > 0) {
+        const applyResume = () => {
+          if (seq !== state.playSeq) return;
+          try {
+            const d = effectiveDuration();
+            audio.currentTime = d > 1 ? Math.min(targetPos, d - 1) : targetPos;
+          } catch (_) {}
+          state.resumeAt = 0;
+        };
+        if (audio.readyState >= 1) {
+          applyResume();
+        } else {
+          audio.addEventListener("loadedmetadata", applyResume, { once: true });
+        }
+      }
+
       await audio.play().catch((err) => {
+        if (seq !== state.playSeq) return;
         showToast(`Audio play error: ${err?.message || err}`, true);
       });
+      if (seq !== state.playSeq) return;
+
       $("mini-artist").textContent = info.is_offline ? `${info.artist} • Offline` : info.artist;
       $("player-source-badge").textContent =
         info.is_offline ? "OFFLINE" : `${info.client_name} ${Math.round((info.bitrate || 0) / 1000)}K`;
       updatePlayButtons();
     } catch (e) {
+      if (seq !== state.playSeq) return;
       $("mini-artist").textContent = "Playback failed";
       showToast(`Playback failed: ${e}`, true);
     }
@@ -725,17 +763,33 @@
       proxyDiag = await invoke("get_last_proxy_status");
     } catch (_) {}
     const info = state.currentPlaybackInfo;
+    const resumeAt = audio.currentTime || state.resumeAt || 0;
 
-    if (
-      state.currentSong &&
-      info &&
-      !info.is_offline &&
-      (state.excludedClients || []).length < 6 &&
-      (proxyDiag.includes("403") || proxyDiag.includes("502") || proxyDiag.includes("text/plain"))
-    ) {
-      state.excludedClients = [...(state.excludedClients || []), info.client_name];
-      playSong(state.currentSong, state.excludedClients);
-      return;
+    const retryable =
+      proxyDiag.includes("403") ||
+      proxyDiag.includes("502") ||
+      proxyDiag.includes("text/plain") ||
+      proxyDiag.includes("upstream error") ||
+      proxyDiag.includes("mid-stream") ||
+      code === 2;
+
+    if (state.currentSong && info && !info.is_offline && retryable) {
+      // First failure: refresh URLs cleanly without blacklisting VISIONOS / ANDROID_VR.
+      if (!state.freshRetried) {
+        state.freshRetried = true;
+        playSong(state.currentSong, [], { isRetry: true, resumeAt });
+        return;
+      }
+      // Subsequent failures: exclude the failing client and advance to the next fallback.
+      const prev = state.excludedClients || [];
+      if (prev.length < 6) {
+        const nextExcluded = prev.includes(info.client_name) ? prev : [...prev, info.client_name];
+        if (nextExcluded.length > prev.length) {
+          state.excludedClients = nextExcluded;
+          playSong(state.currentSong, nextExcluded, { isRetry: true, resumeAt });
+          return;
+        }
+      }
     }
 
     const meta = info ? ` [${info.client_name} itag=${info.itag} ${info.mime_type}]` : "";
@@ -869,6 +923,7 @@
   }
 
   audio.addEventListener("timeupdate", () => {
+    if (state.isSeeking) return;
     const cur = audio.currentTime || 0;
     const dur = effectiveDuration();
     // Avoid trailing silence if a video/audio container reports extra empty time.
@@ -885,13 +940,30 @@
     $("fp-dur").textContent = fmtTime(dur);
   });
   $("fp-seek").addEventListener("input", () => {
+    state.isSeeking = true;
     const pct = Number($("fp-seek").value);
     setSeekFill(pct);
     const dur = effectiveDuration();
     if (dur > 0) {
-      audio.currentTime = (pct / 100) * dur;
+      $("fp-cur").textContent = fmtTime((pct / 100) * dur);
     }
   });
+  function commitSeek() {
+    if (!state.isSeeking) return;
+    state.isSeeking = false;
+    const pct = Number($("fp-seek").value);
+    setSeekFill(pct);
+    const dur = effectiveDuration();
+    if (dur > 0 && audio.src) {
+      const target = Math.max(0, Math.min(Math.max(0, dur - 0.25), (pct / 100) * dur));
+      try {
+        audio.currentTime = target;
+      } catch (_) {}
+    }
+  }
+  $("fp-seek").addEventListener("change", commitSeek);
+  $("fp-seek").addEventListener("pointerup", commitSeek);
+  $("fp-seek").addEventListener("touchend", commitSeek);
 
   // ---- Boot ----
   (async function init() {

@@ -7,11 +7,11 @@ use tokio::io::AsyncWriteExt;
 use crate::db::Database;
 use crate::models::DownloadEntry;
 use crate::streaming::resolver::{
-    apply_client_headers, build_media_http_client, extract_clen_from_url, with_range_query,
+    apply_client_headers, build_media_http_client, extract_clen_from_url, fetch_range_with_fallback,
 };
 use crate::streaming::ResolvedStream;
 
-const CHUNK_SIZE: u64 = 512 * 1024;
+const CHUNK_SIZE: u64 = 1024 * 1024;
 const MAX_CHUNK_RETRIES: u32 = 3;
 
 pub struct DownloadManager {
@@ -142,22 +142,23 @@ impl DownloadManager {
                 Some(t) if t > 0 => (offset + CHUNK_SIZE - 1).min(t - 1),
                 _ => offset + CHUNK_SIZE - 1,
             };
-            let ranged_url = with_range_query(&stream.stream_url, offset, Some(end));
             let expected_len = end.saturating_sub(offset).saturating_add(1);
 
             let mut chunk_bytes: Option<Vec<u8>> = None;
             let mut last_err = String::new();
 
             for attempt in 0..MAX_CHUNK_RETRIES {
-                let req = apply_client_headers(
-                    self.http
-                        .get(&ranged_url)
-                        .timeout(Duration::from_secs(20)),
+                let res = fetch_range_with_fallback(
+                    &self.http,
+                    &stream.stream_url,
                     &stream.user_agent,
                     &stream.client_name,
-                );
-
-                match req.send().await {
+                    offset,
+                    Some(end),
+                    Duration::from_secs(20),
+                )
+                .await;
+                match res {
                     Ok(resp) => {
                         let status = resp.status().as_u16();
                         let ct = resp
