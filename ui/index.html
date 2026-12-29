@@ -223,6 +223,13 @@
             <polyline points="6 9 12 15 18 9" />
           </svg>
         </button>
+        <button type="button" id="btn-fp-more" class="icon-btn fp-top-btn" title="More options" aria-label="More options">
+          <svg class="ico" viewBox="0 0 24 24" fill="currentColor">
+            <circle cx="5" cy="12" r="2" />
+            <circle cx="12" cy="12" r="2" />
+            <circle cx="19" cy="12" r="2" />
+          </svg>
+        </button>
       </div>
     </div>
 
@@ -231,44 +238,27 @@
       <div class="fp-sheet-blur" id="fp-sheet-blur" aria-hidden="true"></div>
       <div class="fp-sheet-gradient" aria-hidden="true"></div>
       <div class="fp-sheet-inner">
-        <!-- Drag zone: slim handle + top pill row -->
+        <!-- Slim Grab Handle -->
         <div class="fp-drag-zone" id="fp-drag-zone">
           <button type="button" class="fp-handle-wrap" id="fp-handle" aria-label="Expand or collapse player">
             <span class="fp-handle"></span>
           </button>
-          <div class="fp-pill-row">
-            <span id="player-source-badge" class="mix-pill">Song mix</span>
-            <div class="fp-pill-actions">
-              <button type="button" id="btn-fp-more" class="fp-bare-btn" title="More options" aria-label="More options">
-                <svg class="ico" viewBox="0 0 24 24" fill="currentColor">
-                  <circle cx="5" cy="12" r="2" />
-                  <circle cx="12" cy="12" r="2" />
-                  <circle cx="19" cy="12" r="2" />
-                </svg>
-              </button>
-              <button type="button" id="btn-fp-like" class="fp-bare-btn fp-heart-btn" aria-label="Like Track">
-                <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                  <path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78L12 21.23l8.84-8.84a5.5 5.5 0 0 0 0-7.78z" />
-                </svg>
-              </button>
-            </div>
-          </div>
         </div>
 
-        <!-- Song Title + Artist Row (person SF-style icon) -->
+        <!-- Compact Title + Heart Row & Clean Artist Name -->
         <div class="fp-meta">
-          <div id="fp-title" class="fp-title">SONG NAME</div>
-          <div class="fp-artist-row">
-            <svg class="fp-artist-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <circle cx="12" cy="12" r="9.5" />
-              <circle cx="12" cy="9.2" r="3" />
-              <path d="M6.4 18.2a6.5 6.5 0 0 1 11.2 0" />
-            </svg>
-            <div id="fp-artist" class="fp-artist">Artist Name</div>
+          <div class="fp-title-row">
+            <div id="fp-title" class="fp-title">SONG NAME</div>
+            <button type="button" id="btn-fp-like" class="fp-bare-btn fp-heart-btn" aria-label="Like Track">
+              <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78L12 21.23l8.84-8.84a5.5 5.5 0 0 0 0-7.78z" />
+              </svg>
+            </button>
           </div>
+          <div id="fp-artist" class="fp-artist">Artist Name</div>
         </div>
 
-        <!-- Dynamic Slot: Lyrics (Full mode) / Seekbar + Transport (Half mode) -->
+        <!-- Dynamic Slot: Lyrics (Full mode) / Waveform Seekbar + Transport (Half mode) -->
         <div class="fp-dynamic-slot">
           <!-- Shown in FULL mode -->
           <div id="fp-lyrics" class="fp-lyrics">
@@ -279,7 +269,7 @@
           <!-- Shown in HALF mode -->
           <div id="fp-half-controls" class="fp-half-controls">
             <div class="fp-scrubber">
-              <input type="range" id="fp-seek" min="0" max="100" step="0.1" value="0" aria-label="Seek" />
+              <div id="fp-waveform" class="fp-waveform" role="slider" aria-label="Seek waveform" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" tabindex="0"></div>
               <div class="fp-times">
                 <span id="fp-cur">0:00</span>
                 <span id="fp-dur">0:00</span>

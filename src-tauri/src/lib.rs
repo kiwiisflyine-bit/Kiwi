@@ -988,6 +988,62 @@ async fn store_potoken(
     Ok(())
 }
 
+fn waveform_path(app: &tauri::AppHandle, video_id: &str) -> PathBuf {
+    let base = app
+        .path()
+        .app_cache_dir()
+        .or_else(|_| app.path().app_data_dir())
+        .unwrap_or_else(|_| PathBuf::from("."));
+    let safe: String = video_id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .take(64)
+        .collect();
+    base.join("waveforms").join(format!("{safe}.json"))
+}
+
+#[tauri::command]
+async fn get_waveform(
+    video_id: String,
+    app: tauri::AppHandle,
+) -> Result<Option<Vec<f32>>, String> {
+    let path = waveform_path(&app, &video_id);
+    if !path.exists() {
+        return Ok(None);
+    }
+    let raw = tokio::fs::read_to_string(&path).await.map_err(err_str)?;
+    let peaks: Vec<f32> = serde_json::from_str(&raw).map_err(err_str)?;
+    if peaks.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(peaks))
+}
+
+#[tauri::command]
+async fn save_waveform(
+    video_id: String,
+    peaks: Vec<f32>,
+    app: tauri::AppHandle,
+) -> Result<(), String> {
+    if peaks.is_empty() || peaks.len() > 256 {
+        return Err("Invalid waveform length".into());
+    }
+    let normalized: Vec<f32> = peaks
+        .into_iter()
+        .map(|v| {
+            let clamped = if v.is_finite() { v.clamp(0.15, 1.0) } else { 0.15 };
+            (clamped * 100.0).round() / 100.0
+        })
+        .collect();
+    let path = waveform_path(&app, &video_id);
+    if let Some(parent) = path.parent() {
+        tokio::fs::create_dir_all(parent).await.map_err(err_str)?;
+    }
+    let json = serde_json::to_string(&normalized).map_err(err_str)?;
+    tokio::fs::write(&path, json).await.map_err(err_str)?;
+    Ok(())
+}
+
 #[tauri::command]
 async fn get_last_proxy_status(state: State<'_, Arc<AppState>>) -> Result<String, String> {
     Ok(state
@@ -1070,6 +1126,8 @@ pub fn run() {
             botguard_generate_it,
             store_potoken,
             clear_potoken_cache,
+            get_waveform,
+            save_waveform,
             get_last_proxy_status,
         ])
         .run(tauri::generate_context!())

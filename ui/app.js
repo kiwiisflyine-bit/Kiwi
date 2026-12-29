@@ -137,9 +137,221 @@
     btn.addEventListener("click", () => applyTheme(btn.dataset.themeChoice));
   });
 
+  const WF_BARS = 65;
+  const isIOS = /iPhone|iPad|iPod/i.test(navigator.userAgent) ||
+    (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+
+  const wfState = {
+    videoId: null,
+    peaks: new Array(WF_BARS).fill(0.16),
+    sampled: new Array(WF_BARS).fill(false),
+    saved: false,
+    progressPct: 0,
+    barsEl: [],
+    analyser: null,
+    audioCtx: null,
+    meterFailed: false,
+    timeBuf: null,
+    seedPhase: 0,
+  };
+
+  function hashSeed(str) {
+    let h = 2166136261;
+    for (let i = 0; i < (str || "").length; i++) {
+      h ^= str.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    return (h >>> 0) / 4294967295;
+  }
+
+  function initWaveformBars() {
+    const el = $("fp-waveform");
+    if (!el || wfState.barsEl.length === WF_BARS) return;
+    el.innerHTML = "";
+    wfState.barsEl = [];
+    for (let i = 0; i < WF_BARS; i++) {
+      const b = document.createElement("span");
+      b.className = "wf-bar";
+      b.style.height = "16%";
+      el.appendChild(b);
+      wfState.barsEl.push(b);
+    }
+  }
+
+  function renderWaveform(pct = wfState.progressPct) {
+    wfState.progressPct = Math.max(0, Math.min(100, pct || 0));
+    const el = $("fp-waveform");
+    if (!el) return;
+    if (wfState.barsEl.length !== WF_BARS) initWaveformBars();
+    const playedCount = Math.round((wfState.progressPct / 100) * WF_BARS);
+    el.setAttribute("aria-valuenow", String(Math.round(wfState.progressPct)));
+    for (let i = 0; i < WF_BARS; i++) {
+      const bar = wfState.barsEl[i];
+      const h = Math.round(Math.max(0.15, Math.min(1.0, wfState.peaks[i] || 0.16)) * 100);
+      bar.style.height = `${h}%`;
+      bar.classList.toggle("played", i < playedCount);
+    }
+  }
+
+  function resetWaveform(videoId) {
+    wfState.videoId = videoId;
+    wfState.peaks = new Array(WF_BARS).fill(0.16);
+    wfState.sampled = new Array(WF_BARS).fill(false);
+    wfState.saved = false;
+    wfState.progressPct = 0;
+    wfState.seedPhase = hashSeed(videoId || "kiwi") * Math.PI * 2;
+    renderWaveform(0);
+  }
+
+  function maybeSaveWaveform(force = false) {
+    if (wfState.saved || !wfState.videoId) return;
+    const filled = wfState.sampled.filter(Boolean).length;
+    if (!force && filled < Math.floor(WF_BARS * 0.95)) return;
+    if (filled < Math.floor(WF_BARS * 0.5)) return;
+    wfState.saved = true;
+    const vid = wfState.videoId;
+    const payload = wfState.peaks.map((v) => Math.max(0.15, Math.min(1.0, v)));
+    invoke("save_waveform", { videoId: vid, peaks: payload }).catch(() => {});
+  }
+
+  async function analyzeLocalWaveform(url, videoId, seq) {
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      const resp = await fetch(url);
+      if (!resp.ok) return;
+      const buf = await resp.arrayBuffer();
+      if (seq !== state.playSeq || wfState.videoId !== videoId) return;
+      const ctx = new AC();
+      const audioBuf = await ctx.decodeAudioData(buf);
+      try { await ctx.close(); } catch (_) {}
+      if (seq !== state.playSeq || wfState.videoId !== videoId) return;
+
+      const ch = audioBuf.getChannelData(0);
+      const step = Math.max(1, Math.floor(ch.length / WF_BARS));
+      const raw = [];
+      let maxRms = 0.001;
+      for (let i = 0; i < WF_BARS; i++) {
+        const start = i * step;
+        const end = Math.min(ch.length, start + step);
+        const stride = Math.max(1, Math.floor((end - start) / 1024));
+        let sumSq = 0;
+        let count = 0;
+        for (let j = start; j < end; j += stride) {
+          const s = ch[j];
+          sumSq += s * s;
+          count++;
+        }
+        const rms = Math.sqrt(sumSq / Math.max(1, count));
+        raw.push(rms);
+        if (rms > maxRms) maxRms = rms;
+      }
+      wfState.peaks = raw.map((r) => Math.max(0.15, Math.min(1.0, r / maxRms)));
+      wfState.sampled = new Array(WF_BARS).fill(true);
+      renderWaveform(wfState.progressPct);
+      maybeSaveWaveform(true);
+    } catch (_) {}
+  }
+
+  function ensureRemoteMeter() {
+    // Skip MediaElementAudioSourceNode on iOS WKWebView to guarantee playback never mutes.
+    if (isIOS || wfState.meterFailed || wfState.analyser) return;
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) { wfState.meterFailed = true; return; }
+      const ctx = new AC();
+      const src = ctx.createMediaElementSource(audio);
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 256;
+      src.connect(analyser);
+      analyser.connect(ctx.destination);
+      wfState.audioCtx = ctx;
+      wfState.analyser = analyser;
+      wfState.timeBuf = new Uint8Array(analyser.fftSize);
+    } catch (_) {
+      wfState.meterFailed = true;
+    }
+  }
+
+  function sampleRemoteLoudness(pct) {
+    if (wfState.saved) return;
+    if (isIOS || wfState.meterFailed) {
+      // Progressively fill bins behind playhead on iOS/fallback so bar graph grows smoothly
+      const idx = Math.max(0, Math.min(WF_BARS - 1, Math.floor((pct / 100) * WF_BARS)));
+      if (!wfState.sampled[idx] && !audio.paused) {
+        const t = idx / WF_BARS;
+        const p = wfState.seedPhase;
+        const env =
+          0.48 +
+          0.26 * Math.sin(t * Math.PI * 5 + p) +
+          0.16 * Math.sin(t * Math.PI * 13 + p * 1.7) +
+          0.10 * Math.cos(t * Math.PI * 23 + p * 0.6);
+        wfState.peaks[idx] = Math.max(0.18, Math.min(0.98, env));
+        wfState.sampled[idx] = true;
+        renderWaveform(pct);
+        maybeSaveWaveform(false);
+      }
+      return;
+    }
+
+    const idx = Math.max(0, Math.min(WF_BARS - 1, Math.floor((pct / 100) * WF_BARS)));
+    if (audio.paused || wfState.sampled[idx]) return;
+
+    let level = 0;
+    if (wfState.analyser && wfState.timeBuf) {
+      if (wfState.audioCtx && wfState.audioCtx.state === "suspended") {
+        wfState.audioCtx.resume().catch(() => {});
+      }
+      wfState.analyser.getByteTimeDomainData(wfState.timeBuf);
+      let sumSq = 0;
+      for (let i = 0; i < wfState.timeBuf.length; i++) {
+        const v = (wfState.timeBuf[i] - 128) / 128;
+        sumSq += v * v;
+      }
+      level = Math.min(1, Math.sqrt(sumSq / wfState.timeBuf.length) * 3.2);
+    }
+
+    if (level > 0.04) {
+      wfState.peaks[idx] = Math.max(0.18, Math.min(1.0, level));
+    } else {
+      // Smooth envelope fallback when stream metering returns silence
+      const t = idx / WF_BARS;
+      const p = wfState.seedPhase;
+      const env =
+        0.48 +
+        0.26 * Math.sin(t * Math.PI * 5 + p) +
+        0.16 * Math.sin(t * Math.PI * 13 + p * 1.7);
+      wfState.peaks[idx] = Math.max(0.18, Math.min(0.96, env));
+    }
+    wfState.sampled[idx] = true;
+    renderWaveform(pct);
+    maybeSaveWaveform(false);
+  }
+
+  async function loadWaveformForTrack(info, seq) {
+    resetWaveform(info.video_id);
+    try {
+      const cached = await invoke("get_waveform", { videoId: info.video_id });
+      if (seq !== state.playSeq || wfState.videoId !== info.video_id) return;
+      if (Array.isArray(cached) && cached.length >= 16) {
+        wfState.peaks = cached.slice(0, WF_BARS);
+        while (wfState.peaks.length < WF_BARS) wfState.peaks.push(0.2);
+        wfState.sampled = new Array(WF_BARS).fill(true);
+        wfState.saved = true;
+        renderWaveform(wfState.progressPct);
+        return;
+      }
+    } catch (_) {}
+
+    if (info.is_offline) {
+      analyzeLocalWaveform(info.stream_url, info.video_id, seq);
+    } else if (!isIOS) {
+      ensureRemoteMeter();
+    }
+  }
+
   function setSeekFill(pct) {
-    const clamped = Math.max(0, Math.min(100, pct || 0));
-    $("fp-seek").style.setProperty("--seek-pct", `${clamped}%`);
+    renderWaveform(pct);
   }
 
   function markPlayingRows() {
@@ -1147,13 +1359,16 @@
     let moved = false;
     let ignoreHandleClick = false;
 
-    const minH = () => Math.round(window.innerHeight * 0.51);
+    const minH = () => {
+      const natural = sheet.querySelector(".fp-sheet-inner")?.scrollHeight || 280;
+      return Math.min(Math.round(window.innerHeight * 0.58), Math.max(240, natural));
+    };
     const maxH = () => Math.round(window.innerHeight - 48);
 
     const canStartFrom = (target) => {
       if (!target) return false;
-      // Never hijack taps/drags on interactive controls or horizontal scroll carousels
-      if (target.closest("input, .fp-queue-row, .fp-album-card, .fp-bare-btn, .fp-dock-btn, .fp-ctrl-btn, .fp-play-circle, .fp-link-btn")) {
+      // Never hijack taps/drags on interactive controls, waveform scrubber, or horizontal scroll carousels
+      if (target.closest("input, .fp-waveform, .fp-queue-row, .fp-album-card, .fp-bare-btn, .fp-dock-btn, .fp-ctrl-btn, .fp-play-circle, .fp-link-btn")) {
         return false;
       }
       // Inside expanded scroll area, only drag sheet when scrolled to the very top
@@ -1244,13 +1459,12 @@
       onEnd(e.clientY);
     });
 
-    // Tap the handle bar (or Song mix pill) to toggle Half <-> Full cleanly
+    // Tap the handle bar to toggle Half <-> Full cleanly
     const toggleSnap = () => {
       if (ignoreHandleClick) return;
       setPlayerSnap(state.playerSnap === "full" ? "half" : "full");
     };
     $("fp-handle").addEventListener("click", toggleSnap);
-    $("player-source-badge").addEventListener("click", toggleSnap);
   }
 
   async function playFromList(list, index) {
@@ -1312,8 +1526,8 @@
       const initPct = initDur > 0 ? Math.min(100, (targetPos / initDur) * 100) : 0;
       $("fp-cur").textContent = fmtTime(targetPos);
       $("fp-dur").textContent = fmtTime(initDur);
-      $("fp-seek").value = initPct;
       setSeekFill(initPct);
+      loadWaveformForTrack(info, seq);
 
       audio.src = info.stream_url;
       if (targetPos > 0) {
@@ -1339,8 +1553,6 @@
       if (seq !== state.playSeq) return;
 
       $("mini-artist").textContent = info.is_offline ? `${info.artist} • Offline` : info.artist;
-      $("player-source-badge").textContent = info.is_offline ? "Offline mix" : "Song mix";
-      $("player-source-badge").title = info.is_offline ? "Offline" : `${info.client_name} ${Math.round((info.bitrate || 0) / 1000)}K`;
       updatePlayButtons();
     } catch (e) {
       if (seq !== state.playSeq) return;
@@ -1504,7 +1716,8 @@
   function openMoreSheet() {
     const song = state.currentSong;
     if (!song) return;
-    $("more-source-badge").textContent = $("player-source-badge").textContent || "Song mix";
+    const info = state.currentPlaybackInfo;
+    $("more-source-badge").textContent = info?.is_offline ? "Offline mix" : "Song mix";
     $("more-title").textContent = song.title || "SONG NAME";
     $("more-artist").textContent = song.artist || "Artist Name";
     const pinned = getPinnedIds().includes(song.id);
@@ -1690,6 +1903,7 @@
   audio.addEventListener("play", updatePlayButtons);
   audio.addEventListener("pause", updatePlayButtons);
   audio.addEventListener("ended", () => {
+    maybeSaveWaveform(true);
     if (state.repeatMode === "one" && state.currentSong) {
       audio.currentTime = 0;
       audio.play().catch(() => {});
@@ -1727,41 +1941,96 @@
     }
     const pct = dur ? Math.min(100, (cur / dur) * 100) : 0;
     $("mini-progress-bar").style.width = `${pct}%`;
-    $("fp-seek").value = pct;
-    setSeekFill(pct);
+    if (dur > 0 && !wfState.saved) {
+      sampleRemoteLoudness(pct);
+    }
+    renderWaveform(pct);
     $("fp-cur").textContent = fmtTime(Math.min(cur, dur || cur));
     $("fp-dur").textContent = fmtTime(dur);
   });
-  $("fp-seek").addEventListener("input", () => {
-    state.isSeeking = true;
-    const pct = Number($("fp-seek").value);
-    setSeekFill(pct);
-    const dur = effectiveDuration();
-    if (dur > 0) {
-      $("fp-cur").textContent = fmtTime((pct / 100) * dur);
-    }
-  });
-  function commitSeek() {
-    if (!state.isSeeking) return;
-    state.isSeeking = false;
-    const pct = Number($("fp-seek").value);
-    setSeekFill(pct);
-    const dur = effectiveDuration();
-    if (dur > 0 && audio.src) {
-      const target = Math.max(0, Math.min(Math.max(0, dur - 0.25), (pct / 100) * dur));
-      try {
-        audio.currentTime = target;
-      } catch (_) {}
-    }
+
+  // Interactive Waveform SeekBar (tap-to-seek & drag-to-scrub)
+  function setupWaveformSeek() {
+    const wf = $("fp-waveform");
+    if (!wf) return;
+    initWaveformBars();
+    let scrubbing = false;
+    let lastPct = 0;
+
+    const pctFromClientX = (x) => {
+      const r = wf.getBoundingClientRect();
+      if (!r.width) return 0;
+      return Math.max(0, Math.min(100, ((x - r.left) / r.width) * 100));
+    };
+
+    const preview = (x) => {
+      lastPct = pctFromClientX(x);
+      renderWaveform(lastPct);
+      const dur = effectiveDuration();
+      if (dur > 0) $("fp-cur").textContent = fmtTime((lastPct / 100) * dur);
+    };
+
+    const startScrub = (x) => {
+      scrubbing = true;
+      state.isSeeking = true;
+      wf.classList.add("scrubbing");
+      try { if (navigator.vibrate) navigator.vibrate(8); } catch (_) {}
+      preview(x);
+    };
+
+    const endScrub = () => {
+      if (!scrubbing) return;
+      scrubbing = false;
+      state.isSeeking = false;
+      wf.classList.remove("scrubbing");
+      const dur = effectiveDuration();
+      if (dur > 0 && audio.src) {
+        const target = Math.max(0, Math.min(Math.max(0, dur - 0.25), (lastPct / 100) * dur));
+        try { audio.currentTime = target; } catch (_) {}
+      }
+    };
+
+    wf.addEventListener("pointerdown", (e) => {
+      e.stopPropagation();
+      startScrub(e.clientX);
+      try { wf.setPointerCapture(e.pointerId); } catch (_) {}
+    });
+    wf.addEventListener("pointermove", (e) => {
+      if (!scrubbing) return;
+      e.stopPropagation();
+      preview(e.clientX);
+    });
+    wf.addEventListener("pointerup", (e) => {
+      if (!scrubbing) return;
+      e.stopPropagation();
+      endScrub();
+    });
+    wf.addEventListener("pointercancel", endScrub);
+
+    wf.addEventListener("touchstart", (e) => {
+      if (e.touches.length) {
+        e.stopPropagation();
+        if (!scrubbing) startScrub(e.touches[0].clientX);
+      }
+    }, { passive: true });
+    wf.addEventListener("touchmove", (e) => {
+      if (!scrubbing || !e.touches.length) return;
+      e.stopPropagation();
+      if (e.cancelable) e.preventDefault();
+      preview(e.touches[0].clientX);
+    }, { passive: false });
+    wf.addEventListener("touchend", (e) => {
+      if (!scrubbing) return;
+      e.stopPropagation();
+      endScrub();
+    });
   }
-  $("fp-seek").addEventListener("change", commitSeek);
-  $("fp-seek").addEventListener("pointerup", commitSeek);
-  $("fp-seek").addEventListener("touchend", commitSeek);
 
   // ---- Boot ----
   (async function init() {
     applyTheme(state.themePref);
     setupPlayerDrag();
+    setupWaveformSeek();
     await refreshSessionStatus();
     refreshPoToken("dQw4w9WgXcQ").catch(() => {});
     loadHome();

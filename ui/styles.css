@@ -1196,7 +1196,7 @@ input, textarea, select {
   top: 0;
   left: 0;
   right: 0;
-  height: 55%;
+  height: 66%;
   z-index: 1;
   overflow: hidden;
   background: var(--bg);
@@ -1244,7 +1244,7 @@ input, textarea, select {
   padding: calc(12px + var(--safe-top)) 16px 0;
   display: flex;
   align-items: center;
-  justify-content: flex-start;
+  justify-content: space-between;
 }
 
 .fp-top-btn {
@@ -1262,13 +1262,14 @@ input, textarea, select {
   border-color: rgba(15, 24, 17, 0.14);
 }
 
-/* Dark Glassmorphic Bottom Sheet (STRICTLY ABOVE thumbnail, forced dark scheme) */
+/* Dark Glassmorphic Bottom Sheet (snug content height in Half, expands to Full) */
 .fp-sheet {
   position: absolute;
   left: 0;
   right: 0;
   bottom: 0;
-  height: 51%;
+  height: auto;
+  max-height: 58%;
   z-index: 10;
   overflow: hidden;
   border-top-left-radius: 28px;
@@ -1281,7 +1282,7 @@ input, textarea, select {
   color: #ffffff;
   color-scheme: dark;
   transform: translateY(0);
-  transition: height 0.34s var(--ease-spring), transform 0.32s var(--ease-spring);
+  transition: height 0.34s var(--ease-spring), max-height 0.34s var(--ease-spring), transform 0.32s var(--ease-spring);
   will-change: height, transform;
 }
 
@@ -1313,36 +1314,42 @@ input, textarea, select {
 .fp-sheet-inner {
   position: relative;
   z-index: 2;
-  height: 100%;
-  padding: 0 18px calc(18px + var(--safe-bottom));
+  height: auto;
+  padding: 0 18px calc(12px + var(--safe-bottom));
   display: flex;
   flex-direction: column;
 }
 
 .fp-overlay[data-snap="full"] .fp-sheet {
   height: calc(100% - 48px - var(--safe-top));
+  max-height: calc(100% - 48px - var(--safe-top));
+}
+
+.fp-overlay[data-snap="full"] .fp-sheet-inner {
+  height: 100%;
 }
 
 .fp-sheet.dragging {
+  max-height: none !important;
   transition: none !important;
 }
 
-/* Drag Handle & Top Pills */
+/* Slim Grab Handle */
 .fp-drag-zone {
-  padding: 2px 0 10px;
+  padding: 2px 0 4px;
   cursor: grab;
   flex-shrink: 0;
 }
 
 .fp-handle-wrap {
   width: 100%;
-  height: 26px;
+  height: 22px;
   border: none;
   background: transparent;
   display: grid;
   place-items: center;
   padding: 0;
-  margin: 0 0 2px;
+  margin: 0;
   cursor: grab;
   touch-action: none;
 }
@@ -1411,17 +1418,26 @@ input, textarea, select {
   border-color: rgba(255, 77, 87, 0.28);
 }
 
-/* Title & Artist Row */
+/* Compact Title + Heart Row & Clean Artist */
 .fp-meta {
   flex-shrink: 0;
-  margin-top: 4px;
+  margin-top: 2px;
+}
+
+.fp-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
 }
 
 .fp-title {
-  font-size: 27px;
+  flex: 1;
+  min-width: 0;
+  font-size: 24px;
   font-weight: 850;
   letter-spacing: -0.03em;
-  line-height: 1.12;
+  line-height: 1.15;
   color: #ffffff;
   text-transform: uppercase;
   white-space: nowrap;
@@ -1433,7 +1449,7 @@ input, textarea, select {
   display: flex;
   align-items: center;
   gap: 8px;
-  margin-top: 8px;
+  margin-top: 6px;
 }
 
 .fp-artist-icon {
@@ -1444,18 +1460,19 @@ input, textarea, select {
 }
 
 .fp-artist {
-  font-size: 15px;
+  font-size: 14.5px;
   font-weight: 500;
   color: rgba(255, 255, 255, 0.7);
+  margin-top: 2px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-/* Dynamic Middle Area: Lyrics (Full) vs Seekbar + Transport (Half) */
+/* Dynamic Middle Area: Lyrics (Full) vs Waveform Seekbar + Transport (Half) */
 .fp-dynamic-slot {
   flex-shrink: 0;
-  margin: 22px 0 14px;
+  margin: 14px 0 10px;
 }
 
 .fp-lyrics {
@@ -1497,37 +1514,39 @@ input, textarea, select {
 }
 
 .fp-scrubber {
-  margin-bottom: 16px;
+  margin-bottom: 12px;
 }
 
-#fp-seek {
-  -webkit-appearance: none;
-  appearance: none;
+/* Interactive 65-bar Waveform SeekBar */
+.fp-waveform {
   width: 100%;
-  height: 4px;
-  border-radius: 999px;
-  background: linear-gradient(
-    to right,
-    #ffffff var(--seek-pct, 0%),
-    rgba(255, 255, 255, 0.2) var(--seek-pct, 0%)
-  );
-  outline: none;
+  height: 40px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 2px;
+  touch-action: none;
   cursor: pointer;
+  padding: 2px 0;
 }
 
-#fp-seek::-webkit-slider-thumb {
-  -webkit-appearance: none;
-  appearance: none;
-  width: 11px;
-  height: 11px;
-  border-radius: 50%;
+.wf-bar {
+  flex: 1 1 0;
+  min-width: 2px;
+  max-width: 3.5px;
+  height: 18%;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.25);
+  transition: height 0.16s ease, background-color 0.12s linear;
+  pointer-events: none;
+}
+
+.wf-bar.played {
   background: #ffffff;
-  box-shadow: 0 1px 6px rgba(0, 0, 0, 0.45);
-  transition: transform 0.14s var(--ease-snappy);
 }
 
-#fp-seek:active::-webkit-slider-thumb {
-  transform: scale(1.45);
+.fp-waveform.scrubbing .wf-bar {
+  transition: none;
 }
 
 .fp-times {
@@ -1536,8 +1555,8 @@ input, textarea, select {
   font-size: 11.5px;
   font-weight: 550;
   font-variant-numeric: tabular-nums;
-  color: rgba(255, 255, 255, 0.62);
-  margin-top: 8px;
+  color: rgba(255, 255, 255, 0.65);
+  margin-top: 6px;
 }
 
 .fp-controls {
@@ -1603,7 +1622,11 @@ input, textarea, select {
   grid-template-columns: repeat(5, 1fr);
   gap: 6px;
   margin-top: 2px;
-  margin-bottom: 16px;
+  margin-bottom: 2px;
+}
+
+.fp-overlay[data-snap="full"] .fp-action-row {
+  margin-bottom: 14px;
 }
 
 .fp-dock-btn {
@@ -1651,24 +1674,20 @@ input, textarea, select {
   animation: spin 0.85s linear infinite;
 }
 
-/* Expanded Body: Queue + Recommended Albums */
+/* Expanded Body: Queue + Recommended Albums (collapsed completely in half mode) */
 .fp-expanded-body {
+  display: none;
   flex: 1;
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
   -webkit-overflow-scrolling: touch;
   padding-bottom: 18px;
-  opacity: 0;
-  transform: translateY(18px);
-  pointer-events: none;
-  transition: opacity 0.24s ease, transform 0.3s var(--ease-spring);
 }
 
 .fp-overlay[data-snap="full"] .fp-expanded-body {
-  opacity: 1;
-  transform: translateY(0);
-  pointer-events: auto;
+  display: block;
+  animation: viewEnter 0.28s var(--ease-spring) both;
 }
 
 .fp-section-head {
