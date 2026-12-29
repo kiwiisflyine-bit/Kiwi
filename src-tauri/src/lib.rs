@@ -430,6 +430,8 @@ async fn resolve_playback(
     title: Option<String>,
     artist: Option<String>,
     thumbnail_url: Option<String>,
+    exclude_clients: Option<Vec<String>>,
+    force_fresh: Option<bool>,
     state: State<'_, Arc<AppState>>,
 ) -> Result<PlaybackInfo, String> {
     // Play offline file first if downloaded!
@@ -467,6 +469,8 @@ async fn resolve_playback(
     let settings = state.db.load_settings().unwrap_or_default();
     let prefer_aac256 =
         state.is_premium_stream_active().await || settings.audio_quality == "aac256";
+    let skip = exclude_clients.unwrap_or_default();
+    let bypass = force_fresh.unwrap_or(false);
 
     let resolved = StreamResolver::resolve(
         &video_id,
@@ -479,6 +483,8 @@ async fn resolve_playback(
         &settings.audio_quality,
         false,
         prefer_aac256,
+        bypass,
+        &skip,
     )
     .await
     .map_err(err_str)?;
@@ -531,35 +537,57 @@ async fn download_song(
     let prefer_aac256 =
         state.is_premium_stream_active().await || settings.download_quality == "aac256";
 
-    let resolved = StreamResolver::resolve(
-        &song.id,
-        &state.stream_client,
-        &state.youtube_guest_client,
-        &state.po_cache,
-        &state.player_js,
-        &state.stream_cache,
-        settings.external_pot_url.as_deref(),
-        &settings.download_quality,
-        true,
-        prefer_aac256,
-    )
-    .await
-    .map_err(err_str)?;
-
+    let mut failed_clients: Vec<String> = Vec::new();
+    let mut last_err = String::from("Download failed");
     let _ = state.db.upsert_song(&song);
-    state
-        .downloads
-        .download_stream(
-            state.stream_client.http(),
-            &resolved,
-            &song.title,
-            &song.artist,
-            song.album,
-            song.thumbnail_url,
-            &state.db,
+
+    // Retry up to 3 different clients if a download URL returns 403 or drops mid-stream.
+    for _ in 0..3 {
+        let resolved = match StreamResolver::resolve(
+            &song.id,
+            &state.stream_client,
+            &state.youtube_guest_client,
+            &state.po_cache,
+            &state.player_js,
+            &state.stream_cache,
+            settings.external_pot_url.as_deref(),
+            &settings.download_quality,
+            true,
+            prefer_aac256,
+            true,
+            &failed_clients,
         )
         .await
-        .map_err(err_str)
+        {
+            Ok(r) => r,
+            Err(e) => {
+                last_err = e.to_string();
+                break;
+            }
+        };
+
+        match state
+            .downloads
+            .download_stream(
+                state.stream_client.http(),
+                &resolved,
+                &song.title,
+                &song.artist,
+                song.album.clone(),
+                song.thumbnail_url.clone(),
+                &state.db,
+            )
+            .await
+        {
+            Ok(entry) => return Ok(entry),
+            Err(e) => {
+                last_err = e.to_string();
+                failed_clients.push(resolved.client_name);
+            }
+        }
+    }
+
+    Err(last_err)
 }
 
 #[tauri::command]

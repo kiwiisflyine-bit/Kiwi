@@ -573,12 +573,15 @@
     await playSong(list[index]);
   }
 
-  async function playSong(song) {
+  async function playSong(song, excludedClients = []) {
     if (!song) return;
-    state.currentSong = song;
+    if (excludedClients.length === 0) {
+      state.currentSong = song;
+      state.excludedClients = [];
+    }
     $("mini-player").classList.remove("hidden");
     $("mini-title").textContent = song.title;
-    $("mini-artist").textContent = "Resolving stream...";
+    $("mini-artist").textContent = excludedClients.length ? "Retrying stream..." : "Resolving stream...";
     $("mini-art").src = song.thumbnail_url || "";
     $("fp-title").textContent = song.title;
     $("fp-artist").textContent = song.artist;
@@ -596,6 +599,8 @@
         title: song.title,
         artist: song.artist,
         thumbnailUrl: song.thumbnail_url || null,
+        excludeClients: excludedClients,
+        forceFresh: excludedClients.length > 0,
       });
       state.currentPlaybackInfo = info;
       audio.src = info.stream_url;
@@ -620,6 +625,20 @@
       proxyDiag = await invoke("get_last_proxy_status");
     } catch (_) {}
     const info = state.currentPlaybackInfo;
+
+    // Auto-failover to another YouTube client if the proxy hit 403/502 (up to 3 retries).
+    if (
+      state.currentSong &&
+      info &&
+      !info.is_offline &&
+      (state.excludedClients || []).length < 3 &&
+      (proxyDiag.includes("403") || proxyDiag.includes("502") || proxyDiag.includes("text/plain"))
+    ) {
+      state.excludedClients = [...(state.excludedClients || []), info.client_name];
+      playSong(state.currentSong, state.excludedClients);
+      return;
+    }
+
     const meta = info ? ` [${info.client_name} itag=${info.itag} ${info.mime_type}]` : "";
     $("mini-artist").textContent = `Audio error (${code})`;
     showToast(`Audio error: ${msg}${meta} | ${proxyDiag}`, true);

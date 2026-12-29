@@ -162,14 +162,20 @@ impl StreamResolver {
         audio_quality: &str,
         for_download: bool,
         prefer_aac256: bool,
+        bypass_cache: bool,
+        skip_clients: &[String],
     ) -> Result<ResolvedStream, StreamError> {
         let cache_key = if for_download {
             format!("dl:{audio_quality}")
         } else {
             format!("play:{audio_quality}")
         };
-        if let Some(cached) = stream_cache.get(video_id, &cache_key).await {
-            return Ok(cached);
+        if !bypass_cache {
+            if let Some(cached) = stream_cache.get(video_id, &cache_key).await {
+                if !skip_clients.iter().any(|c| c == &cached.client_name) {
+                    return Ok(cached);
+                }
+            }
         }
 
         // Look up cached PoToken (or query external bgutil server if configured).
@@ -185,7 +191,7 @@ impl StreamResolver {
         let sts = player_js.signature_timestamp(stream_client.http()).await;
 
         let mut errors = Vec::new();
-        let mut unvalidated_fallback: Option<ResolvedStream> = None;
+        let mut timeout_fallback: Option<ResolvedStream> = None;
 
         // Pass 1: music.youtube.com (uses Premium or Primary cookies if logged in).
         let music_chain = build_fallback_chain(prefer_aac256);
@@ -199,13 +205,16 @@ impl StreamResolver {
             po_cache,
             audio_quality,
             for_download,
+            skip_clients,
             "music",
-            &mut unvalidated_fallback,
+            &mut timeout_fallback,
             &mut errors,
         )
         .await
         {
-            stream_cache.insert(&cache_key, ok.clone()).await;
+            if !for_download {
+                stream_cache.insert(&cache_key, ok.clone()).await;
+            }
             return Ok(ok);
         }
 
@@ -225,12 +234,12 @@ impl StreamResolver {
                 skip_validation: false,
             },
             FallbackEntry {
-                client: YouTubeClient::ios(),
-                skip_validation: true,
-            },
-            FallbackEntry {
                 client: YouTubeClient::tv_html5_simply_embedded(),
                 skip_validation: false,
+            },
+            FallbackEntry {
+                client: YouTubeClient::ios(),
+                skip_validation: true,
             },
             FallbackEntry {
                 client: YouTubeClient::mobile_android(),
@@ -247,20 +256,25 @@ impl StreamResolver {
             po_cache,
             audio_quality,
             for_download,
+            skip_clients,
             "yt",
-            &mut unvalidated_fallback,
+            &mut timeout_fallback,
             &mut errors,
         )
         .await
         {
-            stream_cache.insert(&cache_key, ok.clone()).await;
+            if !for_download {
+                stream_cache.insert(&cache_key, ok.clone()).await;
+            }
             return Ok(ok);
         }
 
-        // Pass 3: last-resort unvalidated direct URL (in case 1 KiB Range probe timed out).
-        if let Some(fb) = unvalidated_fallback {
-            log::warn!("Falling back to unvalidated direct stream for {video_id} ({})", fb.client_name);
-            stream_cache.insert(&cache_key, fb.clone()).await;
+        // Pass 3: only fall back on network TIMEOUT (never on an explicit HTTP 403 rejection!).
+        if let Some(fb) = timeout_fallback {
+            log::warn!(
+                "Falling back to timeout-unvalidated stream for {video_id} ({})",
+                fb.client_name
+            );
             return Ok(fb);
         }
 
@@ -278,12 +292,16 @@ impl StreamResolver {
         po_cache: &PoTokenCache,
         audio_quality: &str,
         for_download: bool,
+        skip_clients: &[String],
         tag: &str,
-        unvalidated_fallback: &mut Option<ResolvedStream>,
+        timeout_fallback: &mut Option<ResolvedStream>,
         errors: &mut Vec<String>,
     ) -> Option<ResolvedStream> {
         for entry in chain {
             let client = &entry.client;
+            if skip_clients.iter().any(|c| c == client.client_name) {
+                continue;
+            }
             let player_pot = if client.use_web_po_tokens {
                 po_result
                     .map(|p| p.player_request_po_token.clone())
@@ -420,19 +438,27 @@ impl StreamResolver {
             };
 
             if !entry.skip_validation {
-                let valid = validate_stream_range(
+                match validate_stream_range(
                     inner_tube.http(),
                     &final_url,
                     client.user_agent,
                     po_cache,
                 )
-                .await;
-                if !valid {
-                    if unvalidated_fallback.is_none() {
-                        *unvalidated_fallback = Some(resolved);
+                .await
+                {
+                    RangeCheck::Ok => {}
+                    RangeCheck::Rejected(code) => {
+                        // Never return a URL that YouTube explicitly rejected with 403/text!
+                        errors.push(format!("{tag}/{}: rejected ({code})", client.client_name));
+                        continue;
                     }
-                    errors.push(format!("{tag}/{}: range check rejected (403/timeout)", client.client_name));
-                    continue;
+                    RangeCheck::Timeout => {
+                        if timeout_fallback.is_none() {
+                            *timeout_fallback = Some(resolved);
+                        }
+                        errors.push(format!("{tag}/{}: range check timed out", client.client_name));
+                        continue;
+                    }
                 }
             }
 
@@ -440,6 +466,12 @@ impl StreamResolver {
         }
         None
     }
+}
+
+enum RangeCheck {
+    Ok,
+    Rejected(String),
+    Timeout,
 }
 
 fn append_po_token(url: &str, pot: &str) -> String {
@@ -451,17 +483,19 @@ fn append_po_token(url: &str, pot: &str) -> String {
     }
 }
 
-/// 1 KiB Range GET validation matching Nugget's `StreamResolver.validateStream`.
+/// 64 KiB Range GET validation matching Nugget's `StreamResolver.validateStream`.
+/// Distinguishes explicit HTTP 403 / non-media rejections from transient timeouts.
 async fn validate_stream_range(
     http: &reqwest::Client,
     url: &str,
     user_agent: &str,
     po_cache: &PoTokenCache,
-) -> bool {
+) -> RangeCheck {
     let resp = http
         .get(url)
-        .timeout(Duration::from_secs(5))
-        .header("Range", "bytes=0-1023")
+        .timeout(Duration::from_secs(6))
+        .header("Range", "bytes=0-65535")
+        .header("Accept-Encoding", "identity")
         .header("User-Agent", user_agent)
         .send()
         .await;
@@ -469,12 +503,24 @@ async fn validate_stream_range(
     match resp {
         Ok(r) => {
             let status = r.status().as_u16();
+            let ct = r
+                .headers()
+                .get("content-type")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_lowercase();
             if status == 403 {
                 po_cache.invalidate_all().await;
-                return false;
+                return RangeCheck::Rejected("HTTP 403".into());
             }
-            (200..=299).contains(&status)
+            if !(200..=299).contains(&status) {
+                return RangeCheck::Rejected(format!("HTTP {status}"));
+            }
+            if ct.starts_with("text/") {
+                return RangeCheck::Rejected(format!("ct={ct}"));
+            }
+            RangeCheck::Ok
         }
-        Err(_) => false,
+        Err(_) => RangeCheck::Timeout,
     }
 }

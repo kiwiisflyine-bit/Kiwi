@@ -183,18 +183,41 @@ async fn handle_conn(
             user_agent,
             mime_type,
         } => {
-            let mut req = http
+            // If Android/iOS asks for a huge unbounded range like `bytes=0-3868497`,
+            // some googlevideo CDN edges return HTTP 403. Try exact range first, and if
+            // rejected with 403, automatically retry capped to a 1 MiB chunk so playback flows!
+            let requested_range = range_header
+                .clone()
+                .unwrap_or_else(|| "bytes=0-".to_string());
+
+            let first_resp = http
                 .get(&url)
                 .header("User-Agent", &user_agent)
-                .header("Accept-Encoding", "identity");
-            if let Some(r) = &range_header {
-                req = req.header("Range", r);
-            } else {
-                // Always send a Range header so googlevideo CDN edges stream immediately.
-                req = req.header("Range", "bytes=0-");
-            }
-            let mut resp = match req.send().await {
-                Ok(r) => r,
+                .header("Accept-Encoding", "identity")
+                .header("Range", &requested_range)
+                .send()
+                .await;
+
+            let mut resp = match first_resp {
+                Ok(r) => {
+                    if r.status().as_u16() == 403 {
+                        let start = parse_range_start(&requested_range);
+                        let chunk_range = format!("bytes={start}-{}", start + 1_048_575);
+                        match http
+                            .get(&url)
+                            .header("User-Agent", &user_agent)
+                            .header("Accept-Encoding", "identity")
+                            .header("Range", &chunk_range)
+                            .send()
+                            .await
+                        {
+                            Ok(retry_r) => retry_r,
+                            Err(_) => r,
+                        }
+                    } else {
+                        r
+                    }
+                }
                 Err(e) => {
                     *last_status.write().await = Some(format!("upstream error: {e}"));
                     let body = format!("upstream error: {e}");
@@ -296,6 +319,14 @@ async fn handle_conn(
 
     let _ = writer.flush().await;
     Ok(())
+}
+
+fn parse_range_start(header: &str) -> u64 {
+    header
+        .strip_prefix("bytes=")
+        .and_then(|s| s.split_once('-'))
+        .and_then(|(s, _)| s.trim().parse::<u64>().ok())
+        .unwrap_or(0)
 }
 
 fn parse_range(header: Option<&str>, total: u64) -> (u64, u64, bool) {
