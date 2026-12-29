@@ -18,9 +18,16 @@ if not manifest_path.exists():
     print(f"ERROR: {manifest_path} not found", file=sys.stderr)
     sys.exit(1)
 
-# 1. Patch AndroidManifest.xml (handles both single-line and multi-line <application ...>).
+# 1. Patch AndroidManifest.xml: force android:usesCleartextTraffic="true" (Tauri 2 emits
+#    the placeholder `${usesCleartextTraffic}`, which evaluates to "false" in release!).
 manifest = manifest_path.read_text(encoding="utf-8")
-if "usesCleartextTraffic" not in manifest:
+if re.search(r'android:usesCleartextTraffic="[^"]*"', manifest):
+    new_manifest = re.sub(
+        r'android:usesCleartextTraffic="[^"]*"',
+        'android:usesCleartextTraffic="true"',
+        manifest,
+    )
+else:
     new_manifest, count = re.subn(
         r"(<application\b)",
         r'\1 android:usesCleartextTraffic="true"',
@@ -30,10 +37,44 @@ if "usesCleartextTraffic" not in manifest:
     if count == 0:
         print("ERROR: Could not find <application> tag in AndroidManifest.xml", file=sys.stderr)
         sys.exit(1)
-    manifest_path.write_text(new_manifest, encoding="utf-8")
-    print(f"Patched usesCleartextTraffic=true in {manifest_path}")
-else:
-    print(f"usesCleartextTraffic already present in {manifest_path}")
+
+# 1b. Add explicit network_security_config.xml allowing loopback HTTP (127.0.0.1 / localhost).
+xml_dir = android_root / "res" / "xml"
+xml_dir.mkdir(parents=True, exist_ok=True)
+nsc_path = xml_dir / "network_security_config.xml"
+nsc_path.write_text(
+    '''<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="true">127.0.0.1</domain>
+        <domain includeSubdomains="true">localhost</domain>
+    </domain-config>
+</network-security-config>
+''',
+    encoding="utf-8",
+)
+if "networkSecurityConfig" not in new_manifest:
+    new_manifest = re.sub(
+        r"(<application\b)",
+        r'\1 android:networkSecurityConfig="@xml/network_security_config"',
+        new_manifest,
+        count=1,
+    )
+manifest_path.write_text(new_manifest, encoding="utf-8")
+print(f"Patched cleartext + networkSecurityConfig in {manifest_path}")
+
+# 1c. Also force manifestPlaceholders["usesCleartextTraffic"] = "true" in app/build.gradle.kts.
+gradle_path = pathlib.Path("src-tauri/gen/android/app/build.gradle.kts")
+if gradle_path.exists():
+    gtxt = gradle_path.read_text(encoding="utf-8")
+    new_gtxt, gn = re.subn(
+        r'manifestPlaceholders\["usesCleartextTraffic"\]\s*=\s*"[^"]*"',
+        'manifestPlaceholders["usesCleartextTraffic"] = "true"',
+        gtxt,
+    )
+    if gn > 0:
+        gradle_path.write_text(new_gtxt, encoding="utf-8")
+        print(f"Forced usesCleartextTraffic=true in {gradle_path} ({gn} replacement(s))")
 
 # 2. Locate MainActivity.kt and detect its package name.
 main_candidates = list((android_root / "java").rglob("MainActivity.kt"))

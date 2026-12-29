@@ -52,10 +52,12 @@ fi
 echo "iOS target libs:"
 ls -la "$SYSROOT/lib/rustlib/aarch64-apple-ios/lib/" | head -n 10 || true
 
-echo "Compiling Rust staticlib for aarch64-apple-ios (release)..."
+echo "Compiling Rust staticlib for aarch64-apple-ios (release + custom-protocol)..."
+TAURI_ENV_DEBUG=false \
 RUSTC="$RUSTC_BIN" "$CARGO_BIN" build \
     --manifest-path "$ROOT_DIR/src-tauri/Cargo.toml" \
     --release \
+    --features custom-protocol \
     --target aarch64-apple-ios
 
 # 3. Locate the generated Xcode project, scheme, and exact Release configuration name
