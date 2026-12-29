@@ -65,12 +65,8 @@ jobs:
       - name: Generate Android icons
         run: npx tauri icon src-tauri/icons/icon.png
 
-      - name: Allow loopback HTTP proxy in AndroidManifest
-        run: |
-          MANIFEST="src-tauri/gen/android/app/src/main/AndroidManifest.xml"
-          if [ -f "$MANIFEST" ] && ! grep -q "usesCleartextTraffic" "$MANIFEST"; then
-            sed -i 's/<application /<application android:usesCleartextTraffic="true" /' "$MANIFEST"
-          fi
+      - name: Patch AndroidManifest & install native Google Sign-In WebView
+        run: python3 scripts/patch_android.py
 
       - name: Build Android APK (arm64 release)
         run: npx tauri android build --apk --target aarch64

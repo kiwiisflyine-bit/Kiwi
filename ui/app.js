@@ -147,8 +147,39 @@
     $("login-modal").classList.remove("hidden");
   }
 
-  $("btn-login-primary").addEventListener("click", () => openLoginModal("primary"));
-  $("btn-login-premium").addEventListener("click", () => openLoginModal("premium"));
+  // Native Google Sign-In callback invoked by Android's MainActivity WebView dialog.
+  window.__kiwiOnNativeLogin = async function (kind, cookieStr) {
+    showToast(`Verifying ${kind} account...`);
+    try {
+      const acc = await invoke("login_with_cookies", {
+        kind,
+        rawCookies: cookieStr,
+        dataSyncId: null,
+        visitorData: null,
+      });
+      showToast(`Signed in (${kind}): ${acc.name}`);
+      await refreshSessionStatus();
+      if (kind === "primary") {
+        await runSync();
+        loadHome();
+      }
+    } catch (e) {
+      showToast(`Sign-in verification failed: ${e}`, true);
+    }
+  };
+
+  function startLogin(kind) {
+    if (window.KiwiNativeLogin && typeof window.KiwiNativeLogin.openLogin === "function") {
+      window.KiwiNativeLogin.openLogin(kind);
+    } else {
+      openLoginModal(kind);
+    }
+  }
+
+  $("btn-login-primary").addEventListener("click", () => startLogin("primary"));
+  $("btn-login-premium").addEventListener("click", () => startLogin("premium"));
+  $("btn-cookies-primary").addEventListener("click", () => openLoginModal("primary"));
+  $("btn-cookies-premium").addEventListener("click", () => openLoginModal("premium"));
   $("btn-close-login").addEventListener("click", () => $("login-modal").classList.add("hidden"));
   $("btn-cancel-login").addEventListener("click", () => $("login-modal").classList.add("hidden"));
 
@@ -567,7 +598,9 @@
         thumbnailUrl: song.thumbnail_url || null,
       });
       audio.src = info.stream_url;
-      await audio.play().catch(() => {});
+      await audio.play().catch((err) => {
+        showToast(`Audio play error: ${err?.message || err}`, true);
+      });
       $("mini-artist").textContent = `${info.artist} • ${info.client_name}`;
       $("player-source-badge").textContent =
         info.is_offline ? "OFFLINE" : `${info.client_name} ${Math.round((info.bitrate || 0) / 1000)}k`;
@@ -577,6 +610,13 @@
       showToast(`Playback failed: ${e}`, true);
     }
   }
+
+  audio.addEventListener("error", () => {
+    const code = audio.error ? audio.error.code : "?";
+    const msg = audio.error && audio.error.message ? audio.error.message : `MediaError code ${code}`;
+    $("mini-artist").textContent = `Audio error (${code})`;
+    showToast(`Audio error: ${msg}`, true);
+  });
 
   async function triggerDownload(song) {
     showToast(`Downloading "${song.title}"...`);

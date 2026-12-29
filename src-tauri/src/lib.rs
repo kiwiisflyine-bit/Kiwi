@@ -36,6 +36,7 @@ pub struct AppState {
     pub primary_client: Arc<InnerTubeClient>,
     pub premium_client: Arc<InnerTubeClient>,
     pub stream_client: Arc<InnerTubeClient>,
+    pub youtube_guest_client: Arc<InnerTubeClient>,
     pub po_cache: Arc<PoTokenCache>,
     pub player_js: Arc<PlayerJsHelper>,
     pub stream_cache: Arc<StreamCache>,
@@ -66,6 +67,9 @@ impl AppState {
                 .update_country(&settings.content_country)
                 .await;
             self.stream_client
+                .update_country(&settings.content_country)
+                .await;
+            self.youtube_guest_client
                 .update_country(&settings.content_country)
                 .await;
         }
@@ -176,12 +180,36 @@ async fn logout(kind: SessionKind, state: State<'_, Arc<AppState>>) -> Result<()
 async fn get_home_feed(state: State<'_, Arc<AppState>>) -> Result<Vec<HomeShelf>, String> {
     let _ = state.primary_client.ensure_visitor_data().await;
     let pot = state.po_cache.get_session_token().await;
-    let json = state
+    let mut shelves = match state
         .primary_client
         .browse(Some("FEmusic_home"), None, None, pot.as_deref())
         .await
-        .map_err(err_str)?;
-    Ok(parse_home_shelves(&json, &state.db))
+    {
+        Ok(json) => parse_home_shelves(&json, &state.db),
+        Err(_) => Vec::new(),
+    };
+
+    // Guest fallback: if FEmusic_home returns empty or fails without login, load Explore/Charts
+    // so users always get a default playable Home screen even signed out (like Nugget).
+    if shelves.is_empty() {
+        if let Ok(explore) = state
+            .primary_client
+            .browse(Some("FEmusic_explore"), None, None, None)
+            .await
+        {
+            shelves = parse_home_shelves(&explore, &state.db);
+        }
+    }
+    if shelves.is_empty() {
+        if let Ok(charts) = state
+            .primary_client
+            .browse(Some("FEmusic_charts"), None, None, None)
+            .await
+        {
+            shelves = parse_home_shelves(&charts, &state.db);
+        }
+    }
+    Ok(shelves)
 }
 
 #[tauri::command]
@@ -443,6 +471,7 @@ async fn resolve_playback(
     let resolved = StreamResolver::resolve(
         &video_id,
         &state.stream_client,
+        &state.youtube_guest_client,
         &state.po_cache,
         &state.player_js,
         &state.stream_cache,
@@ -505,6 +534,7 @@ async fn download_song(
     let resolved = StreamResolver::resolve(
         &song.id,
         &state.stream_client,
+        &state.youtube_guest_client,
         &state.po_cache,
         &state.player_js,
         &state.stream_cache,
@@ -571,6 +601,10 @@ async fn save_settings(
         .await;
     state
         .stream_client
+        .update_country(&settings.content_country)
+        .await;
+    state
+        .youtube_guest_client
         .update_country(&settings.content_country)
         .await;
     state.stream_cache.clear().await;
@@ -651,6 +685,7 @@ pub fn run() {
                 primary_client: Arc::new(InnerTubeClient::music()),
                 premium_client: Arc::new(InnerTubeClient::music()),
                 stream_client: Arc::new(InnerTubeClient::music()),
+                youtube_guest_client: Arc::new(InnerTubeClient::youtube()),
                 po_cache: Arc::new(PoTokenCache::new()),
                 player_js: Arc::new(PlayerJsHelper::new()),
                 stream_cache: Arc::new(StreamCache::new()),

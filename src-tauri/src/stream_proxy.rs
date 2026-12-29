@@ -158,9 +158,15 @@ async fn handle_conn(
             user_agent,
             mime_type,
         } => {
-            let mut req = http.get(&url).header("User-Agent", &user_agent);
+            let mut req = http
+                .get(&url)
+                .header("User-Agent", &user_agent)
+                .header("Accept-Encoding", "identity");
             if let Some(r) = &range_header {
                 req = req.header("Range", r);
+            } else {
+                // Always send a Range header so googlevideo CDN edges stream immediately.
+                req = req.header("Range", "bytes=0-");
             }
             let mut resp = req.send().await?;
             let status = resp.status();

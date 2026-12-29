@@ -158,6 +158,7 @@ impl StreamResolver {
     pub async fn resolve(
         video_id: &str,
         stream_client: &InnerTubeClient,
+        youtube_guest_client: &InnerTubeClient,
         po_cache: &PoTokenCache,
         player_js: &PlayerJsHelper,
         stream_cache: &StreamCache,
@@ -187,24 +188,117 @@ impl StreamResolver {
         let session_pot = po_cache.get_session_token().await;
         let sts = player_js.signature_timestamp(stream_client.http()).await;
 
-        let chain = build_fallback_chain(prefer_aac256);
         let mut errors = Vec::new();
+        let mut unvalidated_fallback: Option<ResolvedStream> = None;
 
+        // Pass 1: music.youtube.com (uses Premium or Primary cookies if logged in).
+        let music_chain = build_fallback_chain(prefer_aac256);
+        if let Some(ok) = Self::try_chain(
+            video_id,
+            stream_client,
+            music_chain,
+            po_result.as_ref(),
+            session_pot.as_deref(),
+            sts,
+            po_cache,
+            audio_quality,
+            for_download,
+            "music",
+            &mut unvalidated_fallback,
+            &mut errors,
+        )
+        .await
+        {
+            stream_cache.insert(&cache_key, ok.clone()).await;
+            return Ok(ok);
+        }
+
+        // Pass 2: www.youtube.com guest fallback (matches Nugget's youtube fallback chain
+        // for tracks playable without YouTube Music login/cookies).
+        let yt_chain = vec![
+            FallbackEntry {
+                client: YouTubeClient::android_vr_1_65_10(),
+                skip_validation: false,
+            },
+            FallbackEntry {
+                client: YouTubeClient::vision_os(),
+                skip_validation: false,
+            },
+            FallbackEntry {
+                client: YouTubeClient::android_vr_1_43_32(),
+                skip_validation: false,
+            },
+            FallbackEntry {
+                client: YouTubeClient::ios(),
+                skip_validation: true,
+            },
+            FallbackEntry {
+                client: YouTubeClient::tv_html5_simply_embedded(),
+                skip_validation: false,
+            },
+            FallbackEntry {
+                client: YouTubeClient::mobile_android(),
+                skip_validation: false,
+            },
+        ];
+        if let Some(ok) = Self::try_chain(
+            video_id,
+            youtube_guest_client,
+            yt_chain,
+            po_result.as_ref(),
+            session_pot.as_deref(),
+            sts,
+            po_cache,
+            audio_quality,
+            for_download,
+            "yt",
+            &mut unvalidated_fallback,
+            &mut errors,
+        )
+        .await
+        {
+            stream_cache.insert(&cache_key, ok.clone()).await;
+            return Ok(ok);
+        }
+
+        // Pass 3: last-resort unvalidated direct URL (in case 1 KiB Range probe timed out).
+        if let Some(fb) = unvalidated_fallback {
+            log::warn!("Falling back to unvalidated direct stream for {video_id} ({})", fb.client_name);
+            stream_cache.insert(&cache_key, fb.clone()).await;
+            return Ok(fb);
+        }
+
+        Err(StreamError::AllClientsFailed(errors.join(" | ")))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn try_chain(
+        video_id: &str,
+        inner_tube: &InnerTubeClient,
+        chain: Vec<FallbackEntry>,
+        po_result: Option<&crate::streaming::potoken::PoTokenResult>,
+        session_pot: Option<&str>,
+        sts: Option<i64>,
+        po_cache: &PoTokenCache,
+        audio_quality: &str,
+        for_download: bool,
+        tag: &str,
+        unvalidated_fallback: &mut Option<ResolvedStream>,
+        errors: &mut Vec<String>,
+    ) -> Option<ResolvedStream> {
         for entry in chain {
             let client = &entry.client;
             let player_pot = if client.use_web_po_tokens {
                 po_result
-                    .as_ref()
                     .map(|p| p.player_request_po_token.clone())
-                    .or_else(|| session_pot.clone())
+                    .or_else(|| session_pot.map(String::from))
             } else {
                 None
             };
             let stream_pot = if client.use_web_po_tokens {
                 po_result
-                    .as_ref()
                     .map(|p| p.streaming_data_po_token.clone())
-                    .or_else(|| session_pot.clone())
+                    .or_else(|| session_pot.map(String::from))
             } else {
                 None
             };
@@ -219,10 +313,10 @@ impl StreamResolver {
                 po_token: player_pot,
             };
 
-            let response = match stream_client.player(video_id, None, client, &options).await {
+            let response = match inner_tube.player(video_id, None, client, &options).await {
                 Ok(r) => r,
                 Err(e) => {
-                    errors.push(format!("{}: {e}", client.client_name));
+                    errors.push(format!("{tag}/{}: {e}", client.client_name));
                     continue;
                 }
             };
@@ -238,14 +332,14 @@ impl StreamResolver {
             let streaming_data = match response.get("streamingData") {
                 Some(sd) => sd,
                 None => {
-                    errors.push(format!("{}: no streamingData ({status}: {reason})", client.client_name));
+                    errors.push(format!("{tag}/{}: no streamingData ({status}: {reason})", client.client_name));
                     continue;
                 }
             };
 
             let formats = parse_formats(streaming_data);
             if status != "OK" && !client.skip_player_response_validation && formats.is_empty() {
-                errors.push(format!("{}: unplayable ({reason})", client.client_name));
+                errors.push(format!("{tag}/{}: unplayable ({reason})", client.client_name));
                 continue;
             }
 
@@ -284,7 +378,7 @@ impl StreamResolver {
                         .and_then(|u| u.as_str())
                         .filter(|s| !s.is_empty())
                     {
-                        let resolved = ResolvedStream {
+                        return Some(ResolvedStream {
                             video_id: video_id.to_string(),
                             stream_url: hls.to_string(),
                             user_agent: client.user_agent.to_string(),
@@ -297,12 +391,10 @@ impl StreamResolver {
                             duration_seconds,
                             used_potoken: false,
                             expires_at: Instant::now() + Duration::from_secs(expires_secs),
-                        };
-                        stream_cache.insert(&cache_key, resolved.clone()).await;
-                        return Ok(resolved);
+                        });
                     }
                 }
-                errors.push(format!("{}: no direct audio format", client.client_name));
+                errors.push(format!("{tag}/{}: no direct audio format", client.client_name));
                 continue;
             };
 
@@ -315,23 +407,9 @@ impl StreamResolver {
                 }
             }
 
-            if !entry.skip_validation {
-                let valid = validate_stream_range(
-                    stream_client.http(),
-                    &final_url,
-                    client.user_agent,
-                    po_cache,
-                )
-                .await;
-                if !valid {
-                    errors.push(format!("{}: range check rejected (403/timeout)", client.client_name));
-                    continue;
-                }
-            }
-
             let resolved = ResolvedStream {
                 video_id: video_id.to_string(),
-                stream_url: final_url,
+                stream_url: final_url.clone(),
                 user_agent: client.user_agent.to_string(),
                 mime_type: format.mime_type,
                 itag: format.itag,
@@ -343,11 +421,27 @@ impl StreamResolver {
                 used_potoken: used_pot,
                 expires_at: Instant::now() + Duration::from_secs(expires_secs),
             };
-            stream_cache.insert(&cache_key, resolved.clone()).await;
-            return Ok(resolved);
-        }
 
-        Err(StreamError::AllClientsFailed(errors.join(" | ")))
+            if !entry.skip_validation {
+                let valid = validate_stream_range(
+                    inner_tube.http(),
+                    &final_url,
+                    client.user_agent,
+                    po_cache,
+                )
+                .await;
+                if !valid {
+                    if unvalidated_fallback.is_none() {
+                        *unvalidated_fallback = Some(resolved);
+                    }
+                    errors.push(format!("{tag}/{}: range check rejected (403/timeout)", client.client_name));
+                    continue;
+                }
+            }
+
+            return Some(resolved);
+        }
+        None
     }
 }
 

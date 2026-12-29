@@ -30,6 +30,9 @@ fi
 
 # 2. Pre-build the Rust static library directly so any compiler error prints clearly in CI
 #    (instead of being buried inside Xcode's PhaseScriptExecution log).
+echo "Checking Rust toolchain & installing aarch64-apple-ios target if needed..."
+rustup show active-toolchain || true
+rustup target add aarch64-apple-ios
 echo "Compiling Rust staticlib for aarch64-apple-ios (release)..."
 cargo build --manifest-path "$ROOT_DIR/src-tauri/Cargo.toml" --release --target aarch64-apple-ios
 

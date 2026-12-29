@@ -148,11 +148,11 @@ pub fn select_audio_candidates(formats: &[AudioFormat], preference: &str) -> Vec
             });
         }
         _ => {
-            // For iOS & Android HTML5 <audio> compatibility, prefer AAC/m4a slightly
-            // when bitrates are close, while still allowing Opus/WebM.
+            // For iOS & Android HTML5 <audio> compatibility, strongly prefer AAC/M4A
+            // (some Android WebViews cannot decode standalone WebM/Opus via <audio>).
             audio_only.sort_by(|a, b| {
-                let a_score = a.score() + if a.is_aac() { 150 } else { 0 };
-                let b_score = b.score() + if b.is_aac() { 150 } else { 0 };
+                let a_score = a.score() + if a.is_aac() { 25_000 } else { 0 };
+                let b_score = b.score() + if b.is_aac() { 25_000 } else { 0 };
                 b_score.cmp(&a_score)
             });
         }

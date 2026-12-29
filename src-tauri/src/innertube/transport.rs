@@ -63,6 +63,10 @@ impl InnerTubeClient {
         Self::new(YouTubeService::Music, YouTubeClient::web_remix())
     }
 
+    pub fn youtube() -> Self {
+        Self::new(YouTubeService::YouTube, YouTubeClient::web())
+    }
+
     pub fn http(&self) -> &reqwest::Client {
         &self.http
     }
@@ -370,12 +374,14 @@ impl InnerTubeClient {
         if let Ok(v) = HeaderValue::from_str(client.client_version) {
             h.insert("X-YouTube-Client-Version", v);
         }
-        if let Ok(v) = HeaderValue::from_str(origin) {
-            h.insert(ORIGIN, v.clone());
-            h.insert("X-Origin", v);
-        }
-        if let Ok(v) = HeaderValue::from_str(&format!("{origin}/")) {
-            h.insert(REFERER, v);
+        if client.login_supported {
+            if let Ok(v) = HeaderValue::from_str(origin) {
+                h.insert(ORIGIN, v.clone());
+                h.insert("X-Origin", v);
+            }
+            if let Ok(v) = HeaderValue::from_str(&format!("{origin}/")) {
+                h.insert(REFERER, v);
+            }
         }
         if let Ok(v) = HeaderValue::from_str(client.user_agent) {
             h.insert(USER_AGENT, v);

@@ -1,0 +1,262 @@
+#!/usr/bin/env python3
+"""
+Patches the Tauri-generated Android project after `tauri android init --ci`:
+  1. Ensures `android:usesCleartextTraffic="true"` on <application> (handles multi-line tags)
+     so WebView <audio> can stream from our 127.0.0.1 loopback HTTP Range proxy.
+  2. Installs a native Google Sign-In WebView Dialog inside MainActivity.kt exposed as
+     `window.KiwiNativeLogin.openLogin("primary" | "premium")`, matching Nugget's
+     LoginWebView + LoginWebviewHarvest flow (desktop UA, isolated sign-in, cookie poll).
+"""
+import pathlib
+import re
+import sys
+
+android_root = pathlib.Path("src-tauri/gen/android/app/src/main")
+manifest_path = android_root / "AndroidManifest.xml"
+
+if not manifest_path.exists():
+    print(f"ERROR: {manifest_path} not found", file=sys.stderr)
+    sys.exit(1)
+
+# 1. Patch AndroidManifest.xml (handles both single-line and multi-line <application ...>).
+manifest = manifest_path.read_text(encoding="utf-8")
+if "usesCleartextTraffic" not in manifest:
+    new_manifest, count = re.subn(
+        r"(<application\b)",
+        r'\1 android:usesCleartextTraffic="true"',
+        manifest,
+        count=1,
+    )
+    if count == 0:
+        print("ERROR: Could not find <application> tag in AndroidManifest.xml", file=sys.stderr)
+        sys.exit(1)
+    manifest_path.write_text(new_manifest, encoding="utf-8")
+    print(f"Patched usesCleartextTraffic=true in {manifest_path}")
+else:
+    print(f"usesCleartextTraffic already present in {manifest_path}")
+
+# 2. Locate MainActivity.kt and detect its package name.
+main_candidates = list((android_root / "java").rglob("MainActivity.kt"))
+if not main_candidates:
+    print("ERROR: MainActivity.kt not found under src-tauri/gen/android/app/src/main/java", file=sys.stderr)
+    sys.exit(1)
+
+main_kt = main_candidates[0]
+orig = main_kt.read_text(encoding="utf-8")
+pkg_match = re.search(r"^\s*package\s+([A-Za-z0-9_.]+)", orig, re.MULTILINE)
+pkg = pkg_match.group(1) if pkg_match else "com.personal.kiwi"
+
+kotlin_code = f'''package {pkg}
+
+import android.annotation.SuppressLint
+import android.app.Dialog
+import android.graphics.Color
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.view.Gravity
+import android.view.ViewGroup
+import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.TextView
+import app.tauri.TauriActivity
+import org.json.JSONObject
+
+class MainActivity : TauriActivity() {{
+    private var appWebView: WebView? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    override fun onCreate(savedInstanceState: Bundle?) {{
+        super.onCreate(savedInstanceState)
+    }}
+
+    @SuppressLint("SetJavaScriptEnabled")
+    override fun onWebViewCreate(webView: WebView) {{
+        super.onWebViewCreate(webView)
+        appWebView = webView
+        webView.settings.javaScriptEnabled = true
+        webView.settings.domStorageEnabled = true
+        webView.settings.mediaPlaybackRequiresUserGesture = false
+        webView.settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+        webView.addJavascriptInterface(KiwiLoginBridge(), "KiwiNativeLogin")
+    }}
+
+    inner class KiwiLoginBridge {{
+        @JavascriptInterface
+        fun isAvailable(): Boolean = true
+
+        @JavascriptInterface
+        fun openLogin(kind: String) {{
+            val safeKind = if (kind == "premium") "premium" else "primary"
+            mainHandler.post {{ showGoogleLoginDialog(safeKind) }}
+        }}
+    }}
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun showGoogleLoginDialog(kind: String) {{
+        val dialog = Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
+        var captured = false
+        var dismissed = false
+        val cookieManager = CookieManager.getInstance()
+        cookieManager.setAcceptCookie(true)
+
+        val root = LinearLayout(this).apply {{
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.parseColor("#0f1210"))
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        }}
+
+        val bar = LinearLayout(this).apply {{
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(Color.parseColor("#171c19"))
+            setPadding(32, 24, 24, 24)
+        }}
+
+        val title = TextView(this).apply {{
+            text = if (kind == "premium") "Sign in: Premium Account" else "Sign in: Primary Account"
+            setTextColor(Color.WHITE)
+            textSize = 16f
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }}
+
+        val cancelBtn = Button(this).apply {{
+            text = "Close"
+            setTextColor(Color.parseColor("#7cc43e"))
+            setBackgroundColor(Color.TRANSPARENT)
+            setOnClickListener {{
+                dismissed = true
+                dialog.dismiss()
+            }}
+        }}
+
+        bar.addView(title)
+        bar.addView(cancelBtn)
+        root.addView(bar)
+
+        val loginWebView = WebView(this).apply {{
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                0,
+                1f
+            )
+            settings.javaScriptEnabled = true
+            settings.domStorageEnabled = true
+            settings.databaseEnabled = true
+            // Desktop UA matches Nugget's LoginWebviewHarvest rule so Google returns complete cookies.
+            settings.userAgentString =
+                "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.5 Safari/605.1.15"
+        }}
+
+        cookieManager.setAcceptThirdPartyCookies(loginWebView, true)
+
+        fun deliverResult(cookieStr: String) {{
+            val jsonKind = JSONObject.quote(kind)
+            val jsonCookies = JSONObject.quote(cookieStr)
+            mainHandler.post {{
+                appWebView?.evaluateJavascript(
+                    "window.__kiwiOnNativeLogin && window.__kiwiOnNativeLogin($jsonKind, $jsonCookies);",
+                    null
+                )
+            }}
+        }}
+
+        fun mergeCookies(): String {{
+            val map = linkedMapOf<String, String>()
+            val sources = listOf(
+                cookieManager.getCookie("https://www.youtube.com"),
+                cookieManager.getCookie("https://youtube.com"),
+                cookieManager.getCookie("https://music.youtube.com")
+            )
+            for (raw in sources) {{
+                if (raw.isNullOrBlank()) continue
+                for (pair in raw.split(";")) {{
+                    val idx = pair.indexOf('=')
+                    if (idx > 0) {{
+                        val k = pair.substring(0, idx).trim()
+                        val v = pair.substring(idx + 1).trim()
+                        if (k.isNotEmpty()) map[k] = v
+                    }}
+                }}
+            }}
+            return map.entries.joinToString("; ") {{ "${{it.key}}=${{it.value}}" }}
+        }}
+
+        fun hasSapisid(cookieStr: String): Boolean =
+            cookieStr.contains("__Secure-3PSAPISID=") || cookieStr.contains("SAPISID=")
+
+        fun hasRotatingTokens(cookieStr: String): Boolean =
+            cookieStr.contains("__Secure-3PSIDTS=") || cookieStr.contains("__Secure-1PSIDTS=")
+
+        fun startCookiePoll(attempt: Int) {{
+            if (captured || dismissed) return
+            mainHandler.postDelayed({{
+                if (captured || dismissed) return@postDelayed
+                cookieManager.flush()
+                val merged = mergeCookies()
+                val ready = hasSapisid(merged) && ((hasRotatingTokens(merged) && attempt >= 3) || attempt >= 15)
+                if (ready) {{
+                    captured = true
+                    deliverResult(merged)
+                    dialog.dismiss()
+                }} else if (attempt < 25) {{
+                    startCookiePoll(attempt + 1)
+                }} else if (hasSapisid(merged)) {{
+                    captured = true
+                    deliverResult(merged)
+                    dialog.dismiss()
+                }}
+            }}, 1000L)
+        }}
+
+        loginWebView.webViewClient = object : WebViewClient() {{
+            override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {{
+                return false
+            }}
+
+            override fun onPageFinished(view: WebView?, url: String?) {{
+                super.onPageFinished(view, url)
+                val u = url ?: return
+                if (u.contains("music.youtube.com") && !captured && !dismissed) {{
+                    // Hide YouTube Music "Get the app" promo banners.
+                    view?.evaluateJavascript(
+                        "(function(){{var s=document.createElement('style');s.textContent='ytmusic-app-promo-renderer,#smart-banner,.smart-banner{{display:none!important}}';document.head.appendChild(s);}})();",
+                        null
+                    )
+                    startCookiePoll(1)
+                }}
+            }}
+        }}
+
+        dialog.setOnDismissListener {{
+            dismissed = true
+            try {{
+                loginWebView.stopLoading()
+                loginWebView.destroy()
+            }} catch (_: Exception) {{}}
+        }}
+
+        root.addView(loginWebView)
+        dialog.setContentView(root)
+        dialog.show()
+
+        // Clear existing WebView cookies before starting login so Primary & Premium accounts stay isolated.
+        cookieManager.removeAllCookies {{
+            cookieManager.flush()
+            loginWebView.loadUrl("https://accounts.google.com/ServiceLogin?service=youtube&continue=https://music.youtube.com")
+        }}
+    }}
+}}
+'''
+
+main_kt.write_text(kotlin_code, encoding="utf-8")
+print(f"Wrote native Google Sign-In WebView bridge to {main_kt} (package {pkg})")

@@ -235,6 +235,30 @@ pub fn parse_home_shelves(json: &Value, db: &Database) -> Vec<HomeShelf> {
             shelves.push(HomeShelf { title, items });
         }
     }
+
+    // Also parse plain `musicShelfRenderer` (used in guest Home / Explore responses).
+    let mut list_shelves = Vec::new();
+    collect_by_key(json, "musicShelfRenderer", &mut list_shelves);
+    for shelf in list_shelves {
+        let title = runs_text(shelf.get("title")).unwrap_or_else(|| "Trending".into());
+        let mut items = Vec::new();
+        let mut seen = HashSet::new();
+        if let Some(contents) = shelf.get("contents").and_then(|c| c.as_array()) {
+            for c in contents {
+                if let Some(s) = c
+                    .get("musicResponsiveListItemRenderer")
+                    .and_then(|r| parse_responsive_song(r, db))
+                {
+                    if seen.insert(s.id.clone()) {
+                        items.push(s);
+                    }
+                }
+            }
+        }
+        if !items.is_empty() {
+            shelves.push(HomeShelf { title, items });
+        }
+    }
     shelves
 }
 
