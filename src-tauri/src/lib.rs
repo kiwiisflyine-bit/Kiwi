@@ -18,12 +18,14 @@ use crate::downloads::DownloadManager;
 use crate::innertube::json_helpers::extract_continuation_token;
 use crate::innertube::InnerTubeClient;
 use crate::library::{
-    parse_home_continuation, parse_home_page, parse_library_playlists, parse_playlist_songs,
-    parse_radio_songs, parse_search_results, playlist_browse_id, search_filter_params,
+    extract_next_tab_browse_id, parse_album_detail, parse_home_continuation, parse_home_page,
+    parse_library_playlists, parse_plain_lyrics, parse_playlist_songs, parse_radio_songs,
+    parse_recommended_albums, parse_search_results, playlist_browse_id, search_filter_params,
 };
 use crate::models::{
-    AccountInfo, AppSettings, DownloadEntry, HomeFeedResponse, HomeItem, HomeShelf, PlaybackInfo,
-    PlaylistItem, SearchResultPage, SessionKind, SessionStatus, SongItem, SyncSummary,
+    AccountInfo, AlbumDetail, AppSettings, DownloadEntry, HomeFeedResponse, HomeItem, HomeShelf,
+    PlaybackInfo, PlayerExtras, PlaylistItem, SearchResultPage, SessionKind, SessionStatus,
+    SongItem, SyncSummary,
 };
 use crate::stream_proxy::{ProxyTarget, StreamProxy};
 use crate::streaming::{
@@ -453,6 +455,65 @@ async fn get_home_feed(
 #[tauri::command]
 async fn get_play_history(state: State<'_, Arc<AppState>>) -> Result<Vec<SongItem>, String> {
     state.db.get_recent_songs(50).map_err(err_str)
+}
+
+#[tauri::command]
+async fn get_player_extras(
+    video_id: String,
+    artist: Option<String>,
+    state: State<'_, Arc<AppState>>,
+) -> Result<PlayerExtras, String> {
+    let mut albums = Vec::new();
+    let mut lyrics = Vec::new();
+
+    if let Ok(next_json) = state.primary_client.next(&video_id, None).await {
+        if let Some(lyrics_id) = extract_next_tab_browse_id(&next_json, "lyric") {
+            if let Ok(l_json) = state
+                .primary_client
+                .browse(Some(&lyrics_id), None, None, None)
+                .await
+            {
+                lyrics = parse_plain_lyrics(&l_json);
+            }
+        }
+        if let Some(related_id) = extract_next_tab_browse_id(&next_json, "related") {
+            if let Ok(r_json) = state
+                .primary_client
+                .browse(Some(&related_id), None, None, None)
+                .await
+            {
+                albums = parse_recommended_albums(&r_json);
+            }
+        }
+    }
+
+    // Reliable fallback (especially in Guest mode): search artist albums.
+    if albums.is_empty() {
+        let q = artist.unwrap_or_default();
+        let trimmed = q.trim();
+        if !trimmed.is_empty() && trimmed != "YouTube Music" {
+            let params = search_filter_params("albums");
+            if let Ok(s_json) = state.primary_client.search(trimmed, params, None).await {
+                albums = parse_recommended_albums(&s_json);
+            }
+        }
+    }
+
+    albums.truncate(12);
+    Ok(PlayerExtras { albums, lyrics })
+}
+
+#[tauri::command]
+async fn get_album_songs(
+    browse_id: String,
+    state: State<'_, Arc<AppState>>,
+) -> Result<AlbumDetail, String> {
+    let json = state
+        .primary_client
+        .browse(Some(&browse_id), None, None, None)
+        .await
+        .map_err(err_str)?;
+    Ok(parse_album_detail(&json, &browse_id, &state.db))
 }
 
 #[tauri::command]
@@ -989,6 +1050,8 @@ pub fn run() {
             logout,
             get_home_feed,
             get_play_history,
+            get_player_extras,
+            get_album_songs,
             search_music,
             sync_library,
             get_liked_songs,

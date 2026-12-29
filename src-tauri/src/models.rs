@@ -115,6 +115,30 @@ pub struct HomeFeedResponse {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AlbumItem {
+    pub id: String,
+    pub title: String,
+    pub artist: String,
+    pub subtitle: Option<String>,
+    pub thumbnail_url: Option<String>,
+    pub song_count: Option<u32>,
+    pub duration_text: Option<String>,
+    pub saves_text: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AlbumDetail {
+    pub album: AlbumItem,
+    pub songs: Vec<SongItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PlayerExtras {
+    pub albums: Vec<AlbumItem>,
+    pub lyrics: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SearchResultPage {
     pub songs: Vec<SongItem>,
     pub playlists: Vec<PlaylistItem>,

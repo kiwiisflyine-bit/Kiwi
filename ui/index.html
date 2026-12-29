@@ -1,14 +1,25 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
-  <meta name="theme-color" content="#090b0a" />
+  <meta name="theme-color" content="#080a08" id="meta-theme-color" />
   <title>Kiwi</title>
+  <script>
+    (function () {
+      try {
+        var pref = localStorage.getItem("kiwi-theme") || "dark";
+        var resolved = pref === "system"
+          ? (window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark")
+          : pref;
+        document.documentElement.dataset.theme = resolved;
+        document.documentElement.dataset.themePref = pref;
+      } catch (_) {}
+    })();
+  </script>
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
-  <!-- Subtle Ambient Top Glow -->
   <div class="ambient-bg" aria-hidden="true"></div>
 
   <div id="app">
@@ -21,14 +32,15 @@
         <span id="page-title">Home</span>
       </div>
       <div class="topbar-actions">
-        <button id="btn-history" class="icon-btn glass-btn" title="History" aria-label="History">
+        <button id="btn-theme" class="icon-btn tile-btn" title="Toggle Light / Dark Mode" aria-label="Toggle theme"></button>
+        <button id="btn-history" class="icon-btn tile-btn" title="History" aria-label="History">
           <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
             <polyline points="3 3 3 8 8 8" />
             <polyline points="12 7 12 12 15 14" />
           </svg>
         </button>
-        <button id="btn-sync" class="icon-btn glass-btn" title="Sync Library" aria-label="Sync Library">
+        <button id="btn-sync" class="icon-btn tile-btn" title="Sync Library" aria-label="Sync Library">
           <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M21 12a9 9 0 1 1-2.64-6.36" />
             <polyline points="21 3 21 9 15 9" />
@@ -104,7 +116,7 @@
               <circle cx="11" cy="11" r="7" />
               <line x1="21" y1="21" x2="16.65" y2="16.65" />
             </svg>
-            <input id="search-input" type="search" placeholder="Search songs, artists, playlists..." autocomplete="off" />
+            <input id="search-input" type="search" placeholder="Search songs, artists, albums..." autocomplete="off" />
           </div>
           <button type="submit" class="pill-btn">Search</button>
         </form>
@@ -119,10 +131,10 @@
       </section>
     </main>
 
-    <!-- Shared Detail Subview (Liked / Downloads / Playlists / History) -->
+    <!-- Shared Detail Subview (Liked / Downloads / Playlists / Albums / Queue / History) -->
     <div id="library-detail" class="subview hidden">
       <div class="subview-header">
-        <button id="btn-back-library" class="icon-btn glass-btn" aria-label="Back">
+        <button id="btn-back-library" class="icon-btn tile-btn" aria-label="Back">
           <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
             <polyline points="15 18 9 12 15 6" />
           </svg>
@@ -135,11 +147,12 @@
           <span>Play</span>
         </button>
       </div>
+      <div id="subview-hero" class="subview-hero hidden"></div>
       <div id="subview-actions" class="subview-actions"></div>
       <div id="subview-list" class="list"></div>
     </div>
 
-    <!-- Floating Frosted Mini Player -->
+    <!-- Floating Mini Player -->
     <div id="mini-player" class="mini-player hidden">
       <div class="mini-info" id="mini-expand">
         <img id="mini-art" class="mini-art" src="" alt="" />
@@ -149,8 +162,8 @@
         </div>
       </div>
       <div class="mini-controls">
-        <button id="btn-mini-like" class="icon-btn" title="Like" aria-label="Like">
-          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <button id="btn-mini-like" class="heart-circle-btn sm" title="Like" aria-label="Like">
+          <svg class="ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78L12 21.23l8.84-8.84a5.5 5.5 0 0 0 0-7.78z" />
           </svg>
         </button>
@@ -165,7 +178,7 @@
       </div>
     </div>
 
-    <!-- Floating Bottom Navigation Bar -->
+    <!-- Floating Bottom Navigation Pill -->
     <nav class="tabbar" aria-label="Navigation">
       <button class="tab active" data-tab="home">
         <span class="tab-ico-wrap">
@@ -198,79 +211,147 @@
     </nav>
   </div>
 
-  <!-- Expanded Full Player Modal -->
-  <div id="full-player" class="modal hidden" aria-modal="true" role="dialog">
-    <div class="modal-sheet full-player-sheet">
+  <!-- Two-State Draggable Full Player (Half / Full) -->
+  <div id="full-player" class="fp-overlay hidden" data-snap="half" aria-modal="true" role="dialog">
+    <!-- Top peeking / full-bleed album artwork -->
+    <div class="fp-stage" id="fp-stage">
       <div class="fp-backdrop" id="fp-backdrop" aria-hidden="true"></div>
-      <div class="fp-content">
-        <div class="sheet-handle" aria-hidden="true"></div>
-        <div class="sheet-top">
-          <button id="btn-close-player" class="icon-btn glass-btn" aria-label="Close Player">
-            <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-              <polyline points="6 9 12 15 18 9" />
-            </svg>
-          </button>
-          <span id="player-source-badge" class="badge glow-badge">STREAM</span>
-          <button id="btn-player-download" class="icon-btn glass-btn" title="Download" aria-label="Download Track">
-            <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M12 3v12" />
-              <polyline points="7 10 12 15 17 10" />
-              <path d="M5 20h14" />
-            </svg>
-          </button>
-        </div>
+      <div class="fp-stage-top">
+        <button id="btn-fp-collapse" class="icon-btn fp-top-btn" aria-label="Minimize player">
+          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="6 9 12 15 18 9" />
+          </svg>
+        </button>
+      </div>
+      <div class="fp-stage-art-wrap">
+        <img id="fp-art" class="fp-art" src="" alt="" />
+      </div>
+    </div>
 
-        <div class="fp-art-wrap">
-          <img id="fp-art" class="fp-art" src="" alt="" />
-        </div>
-
-        <div class="fp-meta">
-          <div class="fp-meta-text">
-            <div id="fp-title" class="fp-title">Title</div>
-            <div id="fp-artist" class="fp-artist">Artist</div>
-          </div>
-          <button id="btn-fp-like" class="icon-btn fp-like-btn" aria-label="Like Track">
-            <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78L12 21.23l8.84-8.84a5.5 5.5 0 0 0 0-7.78z" />
-            </svg>
-          </button>
-        </div>
-
-        <div class="fp-scrubber">
-          <input type="range" id="fp-seek" min="0" max="100" step="0.1" value="0" aria-label="Seek" />
-          <div class="fp-times">
-            <span id="fp-cur">0:00</span>
-            <span id="fp-dur">0:00</span>
+    <!-- Draggable Rounded Sheet -->
+    <div class="fp-sheet" id="fp-sheet">
+      <!-- Drag zone: handle + pill header -->
+      <div class="fp-drag-zone" id="fp-drag-zone">
+        <div class="fp-handle" id="fp-handle" aria-label="Drag up or down"></div>
+        <div class="fp-pill-row">
+          <span id="player-source-badge" class="mix-pill">Song mix</span>
+          <div class="fp-pill-actions">
+            <button id="btn-fp-queue" class="fp-circle-btn accent" title="Queue" aria-label="View queue">
+              <svg class="ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                <line x1="8" y1="6" x2="21" y2="6" />
+                <line x1="8" y1="12" x2="17" y2="12" />
+                <line x1="8" y1="18" x2="14" y2="18" />
+                <path d="M19 13v5a2 2 0 1 1-1.5-1.94" />
+              </svg>
+            </button>
+            <button id="btn-fp-like" class="heart-circle-btn" aria-label="Like Track">
+              <svg class="ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78L12 21.23l8.84-8.84a5.5 5.5 0 0 0 0-7.78z" />
+              </svg>
+            </button>
           </div>
         </div>
+      </div>
 
-        <div class="fp-controls">
-          <button id="btn-fp-prev" class="icon-btn big" aria-label="Previous">
-            <svg class="ico" viewBox="0 0 24 24" fill="currentColor">
-              <path d="M6 6h2v12H6zm3.5 6 8.5 6V6z" />
-            </svg>
-          </button>
-          <button id="btn-fp-play" class="play-btn big" aria-label="Play or Pause">
-            <svg class="ico" viewBox="0 0 24 24" fill="currentColor">
-              <path d="M8 5v14l11-7z" />
-            </svg>
-          </button>
-          <button id="btn-fp-next" class="icon-btn big" aria-label="Next">
-            <svg class="ico" viewBox="0 0 24 24" fill="currentColor">
-              <path d="M16 6h2v12h-2zM6 18l8.5-6L6 6z" />
-            </svg>
-          </button>
+      <!-- Song Title + Artist Avatar -->
+      <div class="fp-meta">
+        <div id="fp-title" class="fp-title">SONG NAME</div>
+        <div class="fp-artist-row">
+          <img id="fp-artist-avatar" class="fp-artist-avatar" src="" alt="" />
+          <div id="fp-artist" class="fp-artist">Artist Name</div>
+        </div>
+      </div>
+
+      <!-- Dynamic Slot: Lyrics (Full mode) / Seekbar + Transport (Half mode) -->
+      <div class="fp-dynamic-slot">
+        <!-- Shown in FULL mode -->
+        <div id="fp-lyrics" class="fp-lyrics">
+          <div class="fp-lyric-line active" id="fp-lyric-1">Lyrics space ready for this track</div>
+          <div class="fp-lyric-line muted" id="fp-lyric-2">Swipe down for seekbar &amp; controls</div>
         </div>
 
-        <div class="fp-footer">
-          <button id="btn-fp-mint" class="ghost-pill" title="Refresh PoToken">
-            <svg class="ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M21 12a9 9 0 1 1-2.64-6.36" />
-              <polyline points="21 3 21 9 15 9" />
-            </svg>
-            <span>Refresh Token</span>
-          </button>
+        <!-- Shown in HALF mode -->
+        <div id="fp-half-controls" class="fp-half-controls">
+          <div class="fp-scrubber">
+            <input type="range" id="fp-seek" min="0" max="100" step="0.1" value="0" aria-label="Seek" />
+            <div class="fp-times">
+              <span id="fp-cur">0:00</span>
+              <span id="fp-dur">0:00</span>
+            </div>
+          </div>
+          <div class="fp-controls">
+            <button id="btn-fp-prev" class="icon-btn big" aria-label="Previous">
+              <svg class="ico" viewBox="0 0 24 24" fill="currentColor">
+                <path d="M6 6h2v12H6zm3.5 6 8.5 6V6z" />
+              </svg>
+            </button>
+            <button id="btn-fp-play" class="play-btn big" aria-label="Play or Pause">
+              <svg class="ico" viewBox="0 0 24 24" fill="currentColor">
+                <path d="M8 5v14l11-7z" />
+              </svg>
+            </button>
+            <button id="btn-fp-next" class="icon-btn big" aria-label="Next">
+              <svg class="ico" viewBox="0 0 24 24" fill="currentColor">
+                <path d="M16 6h2v12h-2zM6 18l8.5-6L6 6z" />
+              </svg>
+            </button>
+          </div>
         </div>
+      </div>
+
+      <!-- 5 Rounded-Square Action Tiles -->
+      <div class="fp-action-row">
+        <button id="btn-fp-shuffle" class="fp-tile-btn" title="Shuffle" aria-label="Toggle shuffle">
+          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="16 3 21 3 21 8" />
+            <line x1="4" y1="20" x2="21" y2="3" />
+            <polyline points="21 16 21 21 16 21" />
+            <line x1="15" y1="15" x2="21" y2="21" />
+            <line x1="4" y1="4" x2="9" y2="9" />
+          </svg>
+        </button>
+        <button id="btn-fp-repeat" class="fp-tile-btn" title="Repeat" aria-label="Cycle repeat">
+          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="17 1 21 5 17 9" />
+            <path d="M3 11V9a4 4 0 0 1 4-4h14" />
+            <polyline points="7 23 3 19 7 15" />
+            <path d="M21 13v2a4 4 0 0 1-4 4H3" />
+          </svg>
+        </button>
+        <button id="btn-fp-mint" class="fp-tile-btn accent-tint" title="Refresh Stream Token" aria-label="Refresh stream token">
+          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M5 17a9 9 0 1 1 14 0" />
+            <path d="M8.5 14a5 5 0 1 1 7 0" />
+            <polygon points="12 13 7 20 17 20" fill="currentColor" stroke="none" />
+          </svg>
+        </button>
+        <button id="btn-close-player" class="fp-tile-btn" title="Close" aria-label="Close Player">
+          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round">
+            <line x1="18" y1="6" x2="6" y2="18" />
+            <line x1="6" y1="6" x2="18" y2="18" />
+          </svg>
+        </button>
+        <button id="btn-player-download" class="fp-tile-btn accent-tint" title="Download" aria-label="Download Track">
+          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 3v12" />
+            <polyline points="7 10 12 15 17 10" />
+            <path d="M5 20h14" />
+          </svg>
+        </button>
+      </div>
+
+      <!-- Queue + Recommended Albums (visible in FULL mode, hidden when halved) -->
+      <div class="fp-expanded-body" id="fp-expanded-body">
+        <div class="fp-section-head">
+          <h4>Queue</h4>
+          <button id="btn-queue-view-all" class="fp-link-btn">View All</button>
+        </div>
+        <div id="fp-queue-row" class="fp-queue-row"></div>
+
+        <div class="fp-section-head albums-head">
+          <h4>Recommended Albums</h4>
+        </div>
+        <div id="fp-albums-list" class="fp-albums-list"></div>
       </div>
     </div>
   </div>
@@ -281,12 +362,27 @@
       <div class="sheet-handle" aria-hidden="true"></div>
       <div class="sheet-top">
         <h3>Accounts &amp; Settings</h3>
-        <button id="btn-close-settings" class="icon-btn glass-btn" aria-label="Close">
+        <button id="btn-close-settings" class="icon-btn tile-btn" aria-label="Close">
           <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
             <line x1="18" y1="6" x2="6" y2="18" />
             <line x1="6" y1="6" x2="18" y2="18" />
           </svg>
         </button>
+      </div>
+
+      <!-- Appearance -->
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <div class="card-title">Appearance</div>
+            <div class="card-sub">Switch between Dark, Light, or System theme.</div>
+          </div>
+        </div>
+        <div class="segmented" id="theme-switcher">
+          <button type="button" class="seg-btn" data-theme-choice="system">System</button>
+          <button type="button" class="seg-btn" data-theme-choice="dark">Dark</button>
+          <button type="button" class="seg-btn" data-theme-choice="light">Light</button>
+        </div>
       </div>
 
       <!-- Primary Account -->
@@ -366,7 +462,7 @@
       <div class="sheet-handle" aria-hidden="true"></div>
       <div class="sheet-top">
         <h3 id="login-modal-title">Login Primary</h3>
-        <button id="btn-close-login" class="icon-btn glass-btn" aria-label="Close">
+        <button id="btn-close-login" class="icon-btn tile-btn" aria-label="Close">
           <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
             <line x1="18" y1="6" x2="6" y2="18" />
             <line x1="6" y1="6" x2="18" y2="18" />
@@ -392,7 +488,6 @@
     </div>
   </div>
 
-  <!-- Hidden Audio Element -->
   <audio id="audio" preload="auto"></audio>
 
   <script src="po_token.js"></script>
