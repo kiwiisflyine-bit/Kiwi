@@ -196,7 +196,7 @@
   });
 
   // Close modals when tapping dimmed backdrop
-  ["settings-modal", "login-modal"].forEach((id) => {
+  ["settings-modal", "login-modal", "fp-more-modal"].forEach((id) => {
     const modal = $(id);
     modal.addEventListener("click", (e) => {
       if (e.target === modal) modal.classList.add("hidden");
@@ -1018,7 +1018,10 @@
     const src = url || "";
     $("mini-art").src = src;
     $("fp-art").src = src;
-    $("fp-artist-avatar").src = src;
+    const blur = $("fp-sheet-blur");
+    if (blur) {
+      blur.style.backgroundImage = src ? `url("${src.replace(/"/g, "%22")}")` : "none";
+    }
   }
 
   function renderFpQueue() {
@@ -1036,7 +1039,9 @@
       card.type = "button";
       card.className = "fp-q-card" + (isCurrent ? " active" : "");
       card.innerHTML = `
-        <img src="${esc(s.thumbnail_url || "")}" alt="" loading="lazy" />
+        <div class="fp-q-art-wrap">
+          <img src="${esc(s.thumbnail_url || "")}" alt="" loading="lazy" />
+        </div>
         <div class="fp-q-title">${esc(s.title)}</div>
         <div class="fp-q-artist">${esc(s.artist)}</div>
       `;
@@ -1148,7 +1153,7 @@
     const canStartFrom = (target) => {
       if (!target) return false;
       // Never hijack taps/drags on interactive controls or horizontal scroll carousels
-      if (target.closest("input, .fp-queue-row, .fp-album-card, .fp-circle-btn, .heart-circle-btn, .fp-tile-btn, .play-btn, .icon-btn, .fp-link-btn")) {
+      if (target.closest("input, .fp-queue-row, .fp-album-card, .fp-bare-btn, .fp-dock-btn, .fp-ctrl-btn, .fp-play-circle, .fp-link-btn")) {
         return false;
       }
       // Inside expanded scroll area, only drag sheet when scrolled to the very top
@@ -1472,8 +1477,145 @@
     showToast(label);
   });
 
-  $("btn-fp-queue").addEventListener("click", openQueueView);
+  function getPinnedIds() {
+    try {
+      const raw = JSON.parse(localStorage.getItem("kiwi-pins") || "[]");
+      return Array.isArray(raw) ? raw : [];
+    } catch (_) {
+      return [];
+    }
+  }
+
+  function setPinnedIds(ids) {
+    try {
+      localStorage.setItem("kiwi-pins", JSON.stringify(ids));
+    } catch (_) {}
+  }
+
+  function syncVolumeSlider() {
+    const vol = Number.isFinite(audio.volume) ? audio.volume : 1;
+    const slider = $("more-volume");
+    if (slider) {
+      slider.value = String(vol);
+      slider.style.setProperty("--vol-pct", `${Math.round(vol * 100)}%`);
+    }
+  }
+
+  function openMoreSheet() {
+    const song = state.currentSong;
+    if (!song) return;
+    $("more-source-badge").textContent = $("player-source-badge").textContent || "Song mix";
+    $("more-title").textContent = song.title || "SONG NAME";
+    $("more-artist").textContent = song.artist || "Artist Name";
+    const pinned = getPinnedIds().includes(song.id);
+    $("more-pin-label").textContent = pinned ? "Unpin from quick picks" : "Pin to quick picks";
+    $("more-dl-label").textContent = song.is_downloaded ? "Downloaded" : "Download";
+    syncVolumeSlider();
+    $("fp-more-modal").classList.remove("hidden");
+  }
+
+  $("btn-fp-more").addEventListener("click", openMoreSheet);
   $("btn-queue-view-all").addEventListener("click", openQueueView);
+
+  $("more-volume").addEventListener("input", () => {
+    const val = Math.max(0, Math.min(1, Number($("more-volume").value)));
+    audio.volume = val;
+    $("more-volume").style.setProperty("--vol-pct", `${Math.round(val * 100)}%`);
+  });
+
+  $("btn-more-playlist").addEventListener("click", () => {
+    $("fp-more-modal").classList.add("hidden");
+    showToast("Open Library to add or create playlists");
+  });
+
+  $("btn-more-share").addEventListener("click", async () => {
+    const song = state.currentSong;
+    if (!song) return;
+    const url = `https://music.youtube.com/watch?v=${song.id}`;
+    $("fp-more-modal").classList.add("hidden");
+    if (navigator.share) {
+      try {
+        await navigator.share({ title: song.title, text: `${song.title} — ${song.artist}`, url });
+        return;
+      } catch (_) {}
+    }
+    try {
+      await navigator.clipboard.writeText(url);
+      showToast("Link copied to clipboard");
+    } catch (_) {
+      showToast(url);
+    }
+  });
+
+  $("btn-more-artist").addEventListener("click", () => {
+    const song = state.currentSong;
+    if (!song) return;
+    $("fp-more-modal").classList.add("hidden");
+    $("full-player").classList.add("hidden");
+    switchTab("search");
+    $("search-input").value = song.artist || "";
+    runSearch(false);
+  });
+
+  $("btn-more-album").addEventListener("click", () => {
+    const song = state.currentSong;
+    if (!song) return;
+    $("fp-more-modal").classList.add("hidden");
+    const firstAlbum = (state.recommendedAlbums || [])[0];
+    if (firstAlbum) {
+      openAlbum(firstAlbum);
+    } else {
+      $("full-player").classList.add("hidden");
+      switchTab("search");
+      $("search-input").value = song.album || song.title || "";
+      runSearch(false);
+    }
+  });
+
+  $("btn-more-pin").addEventListener("click", () => {
+    const song = state.currentSong;
+    if (!song) return;
+    const pins = getPinnedIds();
+    const exists = pins.includes(song.id);
+    const next = exists ? pins.filter((id) => id !== song.id) : [song.id, ...pins.slice(0, 15)];
+    setPinnedIds(next);
+    $("more-pin-label").textContent = exists ? "Pin to quick picks" : "Unpin from quick picks";
+    $("fp-more-modal").classList.add("hidden");
+    showToast(exists ? "Removed from Quick Picks" : "Pinned to Quick Picks");
+  });
+
+  $("btn-more-download").addEventListener("click", async () => {
+    const song = state.currentSong;
+    if (!song) return;
+    $("fp-more-modal").classList.add("hidden");
+    if (song.is_downloaded) {
+      showToast("Already downloaded offline");
+      return;
+    }
+    try {
+      await triggerDownload(song);
+      song.is_downloaded = true;
+      const dlBtn = $("btn-player-download");
+      dlBtn.classList.add("dl-done");
+      dlBtn.innerHTML = ICONS.check;
+    } catch (e) {
+      showToast(`Download failed: ${e}`, true);
+    }
+  });
+
+  $("btn-more-details").addEventListener("click", () => {
+    const song = state.currentSong;
+    const info = state.currentPlaybackInfo;
+    $("fp-more-modal").classList.add("hidden");
+    if (!song) return;
+    const parts = [
+      info?.is_offline ? "Offline" : `${info?.client_name || "?"} ${Math.round((info?.bitrate || 0) / 1000)}K`,
+      info?.itag ? `itag ${info.itag}` : null,
+      info?.mime_type ? info.mime_type.split(";")[0] : null,
+      `ID ${song.id}`,
+    ].filter(Boolean);
+    showToast(parts.join(" • "));
+  });
 
   async function toggleCurrentLike() {
     if (!state.currentSong) return;
