@@ -45,20 +45,44 @@ jobs:
         with:
           workspaces: src-tauri
       - run: npm install
-      - run: npx tauri icon src-tauri/icons/icon.png
       - run: |
           if [ ! -d "src-tauri/gen/android" ]; then
             npx tauri android init --ci
           fi
+          npx tauri icon src-tauri/icons/icon.png
           MANIFEST="src-tauri/gen/android/app/src/main/AndroidManifest.xml"
           if [ -f "$MANIFEST" ] && ! grep -q "usesCleartextTraffic" "$MANIFEST"; then
             sed -i 's/<application /<application android:usesCleartextTraffic="true" /' "$MANIFEST"
           fi
       - run: npx tauri android build --apk --target aarch64
+      - name: Align and sign Android APK
+        run: |
+          set -euo pipefail
+          mkdir -p build
+          SRC_APK="$(find src-tauri/gen/android/app/build/outputs/apk -type f -name '*.apk' | sort | head -n 1)"
+          BUILD_TOOLS="$ANDROID_HOME/build-tools/34.0.0"
+          KEYSTORE="build/kiwi-debug.keystore"
+          keytool -genkeypair -v \
+            -keystore "$KEYSTORE" \
+            -storepass android \
+            -alias kiwi \
+            -keypass android \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -dname "CN=Kiwi Personal,O=Kiwi,C=US"
+          "$BUILD_TOOLS/zipalign" -p -f 4 "$SRC_APK" build/Kiwi-aligned.apk
+          "$BUILD_TOOLS/apksigner" sign \
+            --ks "$KEYSTORE" \
+            --ks-pass pass:android \
+            --key-pass pass:android \
+            --ks-key-alias kiwi \
+            --out build/Kiwi-arm64.apk \
+            build/Kiwi-aligned.apk
+          "$BUILD_TOOLS/apksigner" verify --print-certs build/Kiwi-arm64.apk
+          rm -f build/Kiwi-aligned.apk
       - uses: actions/upload-artifact@v4
         with:
           name: Kiwi-Android-APK
-          path: src-tauri/gen/android/app/build/outputs/apk/**/*.apk
+          path: build/Kiwi-arm64.apk
 
   build-ios:
     name: Release iOS IPA
@@ -75,16 +99,40 @@ jobs:
           node-version: 22
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-apple-ios
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
       - run: npm install
-      - run: npx tauri icon src-tauri/icons/icon.png
-      - run: |
-          if [ ! -d "src-tauri/gen/apple" ]; then
-            npx tauri ios init --ci
+      - name: Install prebuilt xcodegen
+        run: |
+          set -euo pipefail
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            curl -fsSL -o /tmp/xcodegen.zip \
+              https://github.com/yonaskolb/XcodeGen/releases/latest/download/xcodegen.zip
+            unzip -q -o /tmp/xcodegen.zip -d /tmp/xcodegen-pkg
+            XG_BIN="$(find /tmp/xcodegen-pkg -type f -name xcodegen | head -n 1)"
+            install -m 755 "$XG_BIN" /usr/local/bin/xcodegen
+            rm -rf /tmp/xcodegen.zip /tmp/xcodegen-pkg
           fi
+      - name: Initialize Tauri iOS project
+        run: |
+          set -euo pipefail
+          if [ ! -d "src-tauri/gen/apple" ]; then
+            SHIM_DIR="$RUNNER_TEMP/tauri-init-shims"
+            mkdir -p "$SHIM_DIR"
+            cat > "$SHIM_DIR/brew" <<'EOF'
+          #!/bin/sh
+          if echo "$*" | grep -qE "libimobiledevice|ios-deploy"; then
+            echo "[CI shim] Skipping unneeded brew command: brew $*"
+            exit 0
+          fi
+          exec /usr/local/bin/brew "$@"
+          EOF
+            chmod +x "$SHIM_DIR/brew"
+            PATH="$SHIM_DIR:$PATH" npx tauri ios init --ci
+          fi
+          npx tauri icon src-tauri/icons/icon.png
       - run: |
           chmod +x ./build_ipa.sh
           ./build_ipa.sh

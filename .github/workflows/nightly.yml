@@ -56,14 +56,14 @@ jobs:
       - name: Install Tauri CLI
         run: npm install
 
-      - name: Generate Android icons
-        run: npx tauri icon src-tauri/icons/icon.png
-
       - name: Initialize Tauri Android project
         run: |
           if [ ! -d "src-tauri/gen/android" ]; then
             npx tauri android init --ci
           fi
+
+      - name: Generate Android icons
+        run: npx tauri icon src-tauri/icons/icon.png
 
       - name: Allow loopback HTTP proxy in AndroidManifest
         run: |
@@ -72,14 +72,49 @@ jobs:
             sed -i 's/<application /<application android:usesCleartextTraffic="true" /' "$MANIFEST"
           fi
 
-      - name: Build Android APK (arm64 universal release, unsigned)
+      - name: Build Android APK (arm64 release)
         run: npx tauri android build --apk --target aarch64
+
+      - name: Align and sign Android APK (required for Android installation)
+        run: |
+          set -euo pipefail
+          mkdir -p build
+          SRC_APK="$(find src-tauri/gen/android/app/build/outputs/apk -type f -name '*.apk' | sort | head -n 1)"
+          if [ -z "$SRC_APK" ]; then
+            echo "ERROR: No APK found under src-tauri/gen/android/app/build/outputs/apk"
+            exit 1
+          fi
+          echo "Found APK: $SRC_APK"
+
+          BUILD_TOOLS="$ANDROID_HOME/build-tools/34.0.0"
+          KEYSTORE="build/kiwi-debug.keystore"
+          if [ ! -f "$KEYSTORE" ]; then
+            keytool -genkeypair -v \
+              -keystore "$KEYSTORE" \
+              -storepass android \
+              -alias kiwi \
+              -keypass android \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Kiwi Personal,O=Kiwi,C=US"
+          fi
+
+          # Zipalign & sign with v1+v2+v3 schemes so Android installs cleanly.
+          "$BUILD_TOOLS/zipalign" -p -f 4 "$SRC_APK" build/Kiwi-aligned.apk
+          "$BUILD_TOOLS/apksigner" sign \
+            --ks "$KEYSTORE" \
+            --ks-pass pass:android \
+            --key-pass pass:android \
+            --ks-key-alias kiwi \
+            --out build/Kiwi-arm64.apk \
+            build/Kiwi-aligned.apk
+          "$BUILD_TOOLS/apksigner" verify --print-certs build/Kiwi-arm64.apk
+          rm -f build/Kiwi-aligned.apk
 
       - name: Upload Android APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: Kiwi-Android-APK
-          path: src-tauri/gen/android/app/build/outputs/apk/**/*.apk
+          path: build/Kiwi-arm64.apk
 
   build-ios:
     name: Build iOS IPA
@@ -99,10 +134,10 @@ jobs:
         with:
           node-version: 22
 
-      - name: Setup Rust stable (iOS device target)
+      - name: Setup Rust stable (iOS targets)
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-apple-ios
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios
 
       - name: Cache Cargo dependencies
         uses: Swatinem/rust-cache@v2
@@ -112,14 +147,42 @@ jobs:
       - name: Install Tauri CLI
         run: npm install
 
+      - name: Install prebuilt xcodegen (skips 20min Homebrew source builds on Intel)
+        run: |
+          set -euo pipefail
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            curl -fsSL -o /tmp/xcodegen.zip \
+              https://github.com/yonaskolb/XcodeGen/releases/latest/download/xcodegen.zip
+            unzip -q -o /tmp/xcodegen.zip -d /tmp/xcodegen-pkg
+            XG_BIN="$(find /tmp/xcodegen-pkg -type f -name xcodegen | head -n 1)"
+            install -m 755 "$XG_BIN" /usr/local/bin/xcodegen
+            rm -rf /tmp/xcodegen.zip /tmp/xcodegen-pkg
+          fi
+          xcodegen --version
+
+      - name: Initialize Tauri iOS project (skip unneeded libimobiledevice brew build)
+        run: |
+          set -euo pipefail
+          if [ ! -d "src-tauri/gen/apple" ]; then
+            # Provide a scoped shim ONLY for `tauri ios init` so it does not spend
+            # 13+ minutes compiling openssl@4 + libimobiledevice from source on Intel
+            # (libimobiledevice is only for USB-connected iPhones, not CI compilation).
+            SHIM_DIR="$RUNNER_TEMP/tauri-init-shims"
+            mkdir -p "$SHIM_DIR"
+            cat > "$SHIM_DIR/brew" <<'EOF'
+          #!/bin/sh
+          if echo "$*" | grep -qE "libimobiledevice|ios-deploy"; then
+            echo "[CI shim] Skipping unneeded brew command: brew $*"
+            exit 0
+          fi
+          exec /usr/local/bin/brew "$@"
+          EOF
+            chmod +x "$SHIM_DIR/brew"
+            PATH="$SHIM_DIR:$PATH" npx tauri ios init --ci
+          fi
+
       - name: Generate iOS icons
         run: npx tauri icon src-tauri/icons/icon.png
-
-      - name: Initialize Tauri iOS project
-        run: |
-          if [ ! -d "src-tauri/gen/apple" ]; then
-            npx tauri ios init --ci
-          fi
 
       - name: Build unsigned iOS IPA
         run: |
