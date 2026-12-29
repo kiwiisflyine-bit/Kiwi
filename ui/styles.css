@@ -1190,37 +1190,57 @@ input, textarea, select {
   transform: translateY(105%);
 }
 
-/* Top artwork stage behind the sheet */
+/* Full-bleed top-half thumbnail behind the rounded details sheet */
 .fp-stage {
   position: absolute;
   top: 0;
   left: 0;
   right: 0;
-  height: 58%;
-  display: flex;
-  flex-direction: column;
+  height: 55%;
+  z-index: 1;
   overflow: hidden;
   background: var(--bg);
 }
 
-.fp-backdrop {
+.fp-art {
   position: absolute;
-  inset: -24px;
-  background-size: cover;
-  background-position: center;
-  filter: blur(28px) saturate(140%) brightness(0.62);
-  transform: scale(1.1);
-  transition: background-image 0.45s ease;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center;
+  border-radius: 0;
+  border: none;
+  background: var(--surface-2);
+  transform: scale(1);
+  transition: transform 0.38s var(--ease-spring), filter 0.32s ease;
 }
 
-[data-theme="light"] .fp-backdrop {
-  filter: blur(28px) saturate(125%) brightness(0.96);
-  opacity: 0.42;
+.fp-art.paused {
+  transform: scale(1.03);
+}
+
+.fp-overlay[data-snap="full"] .fp-art {
+  filter: brightness(0.82);
+}
+
+.fp-stage-scrim {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+  background: linear-gradient(
+    180deg,
+    rgba(0, 0, 0, 0.42) 0%,
+    rgba(0, 0, 0, 0.08) 28%,
+    rgba(0, 0, 0, 0.14) 75%,
+    rgba(0, 0, 0, 0.45) 100%
+  );
 }
 
 .fp-stage-top {
   position: relative;
-  z-index: 2;
+  z-index: 3;
   padding: calc(12px + var(--safe-top)) 16px 0;
   display: flex;
   align-items: center;
@@ -1228,57 +1248,28 @@ input, textarea, select {
 }
 
 .fp-top-btn {
-  background: rgba(0, 0, 0, 0.36);
+  background: rgba(0, 0, 0, 0.42);
   color: #ffffff;
-  border: 1px solid rgba(255, 255, 255, 0.16);
+  border: 1px solid rgba(255, 255, 255, 0.22);
   border-radius: 50%;
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
 }
 
 [data-theme="light"] .fp-top-btn {
-  background: rgba(255, 255, 255, 0.72);
+  background: rgba(255, 255, 255, 0.82);
   color: #101511;
-  border-color: rgba(15, 24, 17, 0.12);
+  border-color: rgba(15, 24, 17, 0.14);
 }
 
-.fp-stage-art-wrap {
-  position: relative;
-  z-index: 1;
-  flex: 1;
-  display: grid;
-  place-items: center;
-  padding: 6px 28px 34px;
-  transition: opacity 0.28s ease, transform 0.34s var(--ease-spring);
-}
-
-.fp-overlay[data-snap="full"] .fp-stage-art-wrap {
-  opacity: 0.35;
-  transform: scale(0.92) translateY(-20px);
-}
-
-.fp-art {
-  width: min(72vw, 290px);
-  aspect-ratio: 1 / 1;
-  border-radius: 22px;
-  object-fit: cover;
-  background: var(--surface-2);
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  box-shadow: 0 22px 52px rgba(0, 0, 0, 0.45);
-  transition: transform 0.38s var(--ease-spring);
-}
-
-.fp-art.paused {
-  transform: scale(0.92);
-}
-
-/* Rounded Black/White Bottom Sheet */
+/* Rounded Black/White Bottom Sheet (STRICTLY ABOVE thumbnail) */
 .fp-sheet {
   position: absolute;
   left: 0;
   right: 0;
   bottom: 0;
-  height: 52%;
+  height: 51%;
+  z-index: 10;
   background: var(--sheet-bg);
   border-top-left-radius: 28px;
   border-top-right-radius: 28px;
@@ -1288,12 +1279,12 @@ input, textarea, select {
   display: flex;
   flex-direction: column;
   transform: translateY(0);
-  transition: height 0.36s var(--ease-spring), transform 0.34s var(--ease-spring);
+  transition: height 0.34s var(--ease-spring), transform 0.32s var(--ease-spring);
   will-change: height, transform;
 }
 
 .fp-overlay[data-snap="full"] .fp-sheet {
-  height: calc(100% - 46px - var(--safe-top));
+  height: calc(100% - 48px - var(--safe-top));
 }
 
 .fp-sheet.dragging {
@@ -1302,18 +1293,34 @@ input, textarea, select {
 
 /* Drag Handle & Top Pills */
 .fp-drag-zone {
-  padding: 10px 0 10px;
-  touch-action: none;
+  padding: 2px 0 8px;
   cursor: grab;
   flex-shrink: 0;
 }
 
+.fp-handle-wrap {
+  width: 100%;
+  height: 28px;
+  border: none;
+  background: transparent;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  margin: 0 0 2px;
+  cursor: grab;
+  touch-action: none;
+}
+
 .fp-handle {
-  width: 38px;
-  height: 4px;
+  width: 42px;
+  height: 4.5px;
   border-radius: 999px;
   background: var(--handle-color);
-  margin: 0 auto 12px;
+  display: block;
+}
+
+.fp-drag-zone button {
+  touch-action: manipulation;
 }
 
 .fp-pill-row {

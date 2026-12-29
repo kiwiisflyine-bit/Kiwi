@@ -213,9 +213,10 @@
 
   <!-- Two-State Draggable Full Player (Half / Full) -->
   <div id="full-player" class="fp-overlay hidden" data-snap="half" aria-modal="true" role="dialog">
-    <!-- Top peeking / full-bleed album artwork -->
+    <!-- Full-bleed top-half thumbnail behind the rounded details sheet -->
     <div class="fp-stage" id="fp-stage">
-      <div class="fp-backdrop" id="fp-backdrop" aria-hidden="true"></div>
+      <img id="fp-art" class="fp-art" src="" alt="" />
+      <div class="fp-stage-scrim" aria-hidden="true"></div>
       <div class="fp-stage-top">
         <button id="btn-fp-collapse" class="icon-btn fp-top-btn" aria-label="Minimize player">
           <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
@@ -223,20 +224,19 @@
           </svg>
         </button>
       </div>
-      <div class="fp-stage-art-wrap">
-        <img id="fp-art" class="fp-art" src="" alt="" />
-      </div>
     </div>
 
-    <!-- Draggable Rounded Sheet -->
+    <!-- Draggable Rounded Sheet (always above thumbnail) -->
     <div class="fp-sheet" id="fp-sheet">
       <!-- Drag zone: handle + pill header -->
       <div class="fp-drag-zone" id="fp-drag-zone">
-        <div class="fp-handle" id="fp-handle" aria-label="Drag up or down"></div>
+        <button type="button" class="fp-handle-wrap" id="fp-handle" aria-label="Expand or collapse player">
+          <span class="fp-handle"></span>
+        </button>
         <div class="fp-pill-row">
           <span id="player-source-badge" class="mix-pill">Song mix</span>
           <div class="fp-pill-actions">
-            <button id="btn-fp-queue" class="fp-circle-btn accent" title="Queue" aria-label="View queue">
+            <button type="button" id="btn-fp-queue" class="fp-circle-btn accent" title="Queue" aria-label="View queue">
               <svg class="ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
                 <line x1="8" y1="6" x2="21" y2="6" />
                 <line x1="8" y1="12" x2="17" y2="12" />
@@ -244,7 +244,7 @@
                 <path d="M19 13v5a2 2 0 1 1-1.5-1.94" />
               </svg>
             </button>
-            <button id="btn-fp-like" class="heart-circle-btn" aria-label="Like Track">
+            <button type="button" id="btn-fp-like" class="heart-circle-btn" aria-label="Like Track">
               <svg class="ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78L12 21.23l8.84-8.84a5.5 5.5 0 0 0 0-7.78z" />
               </svg>

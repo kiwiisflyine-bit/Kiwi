@@ -1019,7 +1019,6 @@
     $("mini-art").src = src;
     $("fp-art").src = src;
     $("fp-artist-avatar").src = src;
-    $("fp-backdrop").style.backgroundImage = src ? `url("${src.replace(/"/g, "%22")}")` : "none";
   }
 
   function renderFpQueue() {
@@ -1136,31 +1135,53 @@
   function setupPlayerDrag() {
     const overlay = $("full-player");
     const sheet = $("fp-sheet");
-    const dragZone = $("fp-drag-zone");
     const body = $("fp-expanded-body");
     let startY = 0;
     let startH = 0;
     let dragging = false;
     let moved = false;
+    let ignoreHandleClick = false;
 
-    const minH = () => Math.round(window.innerHeight * 0.50);
-    const maxH = () => Math.round(window.innerHeight - 46);
+    const minH = () => Math.round(window.innerHeight * 0.51);
+    const maxH = () => Math.round(window.innerHeight - 48);
+
+    const canStartFrom = (target) => {
+      if (!target) return false;
+      // Never hijack taps/drags on interactive controls or horizontal scroll carousels
+      if (target.closest("input, .fp-queue-row, .fp-album-card, .fp-circle-btn, .heart-circle-btn, .fp-tile-btn, .play-btn, .icon-btn, .fp-link-btn")) {
+        return false;
+      }
+      // Inside expanded scroll area, only drag sheet when scrolled to the very top
+      if (target.closest(".fp-expanded-body") && body.scrollTop > 2) {
+        return false;
+      }
+      return true;
+    };
 
     const onStart = (y, target) => {
-      if (target && target.closest("button")) return false;
+      if (!canStartFrom(target)) return false;
       dragging = true;
       moved = false;
       startY = y;
       startH = sheet.getBoundingClientRect().height;
-      sheet.classList.add("dragging");
       return true;
     };
 
-    const onMove = (y) => {
+    const onMove = (y, e) => {
       if (!dragging) return;
       const dy = startY - y;
-      if (Math.abs(dy) > 6) moved = true;
-      const next = Math.max(minH() * 0.85, Math.min(maxH(), startH + dy));
+      // When in full mode dragging UP inside scroll body, let native scroll take over
+      if (state.playerSnap === "full" && dy > 0 && e && e.target && e.target.closest(".fp-expanded-body")) {
+        dragging = false;
+        sheet.classList.remove("dragging");
+        sheet.style.height = "";
+        return;
+      }
+      if (!moved && Math.abs(dy) < 8) return;
+      moved = true;
+      sheet.classList.add("dragging");
+      if (e && e.cancelable) e.preventDefault();
+      const next = Math.max(minH() * 0.72, Math.min(maxH(), startH + dy));
       sheet.style.height = `${next}px`;
     };
 
@@ -1172,75 +1193,59 @@
       const curH = sheet.getBoundingClientRect().height;
       sheet.style.height = "";
 
-      if (!moved) {
-        return;
-      }
-      // Pull well past half-height downward to dismiss overlay
-      if (state.playerSnap === "half" && dy < -110) {
+      if (!moved) return;
+      ignoreHandleClick = true;
+      setTimeout(() => { ignoreHandleClick = false; }, 120);
+
+      if (state.playerSnap === "half" && dy < -105) {
         overlay.classList.add("hidden");
         return;
       }
-      if (dy > 50 || curH > (minH() + maxH()) / 2) {
+      if (dy > 45 || (dy >= -30 && curH > (minH() + maxH()) / 2)) {
         setPlayerSnap("full");
       } else {
         setPlayerSnap("half");
       }
     };
 
-    dragZone.addEventListener("touchstart", (e) => {
+    sheet.addEventListener("touchstart", (e) => {
       if (e.touches.length) onStart(e.touches[0].clientY, e.target);
     }, { passive: true });
-    dragZone.addEventListener("touchmove", (e) => {
-      if (dragging && e.touches.length) {
-        onMove(e.touches[0].clientY);
-        e.preventDefault();
-      }
+    sheet.addEventListener("touchmove", (e) => {
+      if (dragging && e.touches.length) onMove(e.touches[0].clientY, e);
     }, { passive: false });
-    dragZone.addEventListener("touchend", (e) => {
-      if (dragging) onEnd(e.changedTouches[0].clientY);
+    sheet.addEventListener("touchend", (e) => {
+      if (dragging && e.changedTouches.length) onEnd(e.changedTouches[0].clientY);
+    });
+    sheet.addEventListener("touchcancel", () => {
+      if (dragging) {
+        dragging = false;
+        sheet.classList.remove("dragging");
+        sheet.style.height = "";
+      }
     });
 
-    // Mouse / pointer fallback for desktop testing
-    dragZone.addEventListener("pointerdown", (e) => {
+    // Pointer fallback for desktop mouse dragging
+    sheet.addEventListener("pointerdown", (e) => {
       if (e.pointerType === "touch") return;
-      if (onStart(e.clientY, e.target)) dragZone.setPointerCapture(e.pointerId);
+      onStart(e.clientY, e.target);
     });
-    dragZone.addEventListener("pointermove", (e) => {
+    window.addEventListener("pointermove", (e) => {
       if (e.pointerType === "touch" || !dragging) return;
-      onMove(e.clientY);
+      onMove(e.clientY, e);
     });
-    dragZone.addEventListener("pointerup", (e) => {
+    window.addEventListener("pointerup", (e) => {
       if (e.pointerType === "touch" || !dragging) return;
       onEnd(e.clientY);
     });
 
-    // Tap handle toggles Half <-> Full
-    $("fp-handle").addEventListener("click", () => {
-      if (!moved) setPlayerSnap(state.playerSnap === "full" ? "half" : "full");
-    });
-
-    // Allow pulling down from top of scroll container to collapse back to half
-    let bodyStartY = 0;
-    let bodyPulling = false;
-    body.addEventListener("touchstart", (e) => {
-      if (state.playerSnap === "full" && body.scrollTop <= 0 && e.touches.length) {
-        bodyStartY = e.touches[0].clientY;
-        bodyPulling = true;
-      } else {
-        bodyPulling = false;
-      }
-    }, { passive: true });
-    body.addEventListener("touchmove", (e) => {
-      if (!bodyPulling || !e.touches.length) return;
-      const dy = e.touches[0].clientY - bodyStartY;
-      if (dy > 55 && body.scrollTop <= 0) {
-        bodyPulling = false;
-        setPlayerSnap("half");
-      }
-    }, { passive: true });
-    body.addEventListener("touchend", () => {
-      bodyPulling = false;
-    });
+    // Tap the handle bar (or Song mix pill) to toggle Half <-> Full cleanly
+    const toggleSnap = () => {
+      if (ignoreHandleClick) return;
+      setPlayerSnap(state.playerSnap === "full" ? "half" : "full");
+    };
+    $("fp-handle").addEventListener("click", toggleSnap);
+    $("player-source-badge").addEventListener("click", toggleSnap);
   }
 
   async function playFromList(list, index) {
@@ -1472,13 +1477,28 @@
 
   async function toggleCurrentLike() {
     if (!state.currentSong) return;
-    const next = !state.currentSong.is_liked;
+    const song = state.currentSong;
+    const next = !song.is_liked;
+    // Update heart immediately for crisp tactile response.
+    song.is_liked = next;
+    updateLikeIcons(next);
+    state.queue.forEach((s) => { if (s.id === song.id) s.is_liked = next; });
+    document.querySelectorAll(`.row[data-song-id="${song.id}"] .like-btn, .home-song-row[data-song-id="${song.id}"] .like-btn`).forEach((btn) => {
+      btn.innerHTML = next ? ICONS.heartFilled : ICONS.heartOutline;
+      btn.classList.toggle("liked", next);
+    });
     try {
-      await invoke("toggle_like", { song: state.currentSong, like: next });
-      state.currentSong.is_liked = next;
-      updateLikeIcons(next);
+      await invoke("toggle_like", { song, like: next });
       showToast(next ? "Added to Liked Songs" : "Removed from Liked Songs");
     } catch (e) {
+      // Revert if backend call failed
+      song.is_liked = !next;
+      updateLikeIcons(!next);
+      state.queue.forEach((s) => { if (s.id === song.id) s.is_liked = !next; });
+      document.querySelectorAll(`.row[data-song-id="${song.id}"] .like-btn, .home-song-row[data-song-id="${song.id}"] .like-btn`).forEach((btn) => {
+        btn.innerHTML = !next ? ICONS.heartFilled : ICONS.heartOutline;
+        btn.classList.toggle("liked", !next);
+      });
       showToast(`Like failed: ${e}`, true);
     }
   }
