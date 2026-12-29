@@ -1,0 +1,13 @@
+# Dependencies & build output
+node_modules/
+src-tauri/target/
+src-tauri/gen/
+build/
+dist/
+*.ipa
+*.apk
+*.aab
+*.db
+*.db-wal
+*.db-shm
+.DS_Store

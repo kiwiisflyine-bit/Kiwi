@@ -1,0 +1,12 @@
+{
+  "name": "kiwi-music",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Minimal cross-platform YouTube Music client (Android & iOS) built in Rust with Tauri 2",
+  "scripts": {
+    "tauri": "tauri"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.5.0"
+  }
+}

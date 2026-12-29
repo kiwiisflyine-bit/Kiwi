@@ -1,0 +1,110 @@
+name: Kiwi Release (Android & iOS)
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Optional release tag (e.g. 0.1.0)
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: kiwi-release
+  cancel-in-progress: false
+
+jobs:
+  build-android:
+    name: Release Android APK
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: android-actions/setup-android@v3
+      - name: Install Android NDK
+        run: |
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager "ndk;26.3.11579264" "platforms;android-34" "build-tools;34.0.0"
+          echo "NDK_HOME=$ANDROID_HOME/ndk/26.3.11579264" >> "$GITHUB_ENV"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - run: npm install
+      - run: npx tauri icon src-tauri/icons/icon.png
+      - run: |
+          if [ ! -d "src-tauri/gen/android" ]; then
+            npx tauri android init --ci
+          fi
+          MANIFEST="src-tauri/gen/android/app/src/main/AndroidManifest.xml"
+          if [ -f "$MANIFEST" ] && ! grep -q "usesCleartextTraffic" "$MANIFEST"; then
+            sed -i 's/<application /<application android:usesCleartextTraffic="true" /' "$MANIFEST"
+          fi
+      - run: npx tauri android build --apk --target aarch64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Kiwi-Android-APK
+          path: src-tauri/gen/android/app/build/outputs/apk/**/*.apk
+
+  build-ios:
+    name: Release iOS IPA
+    # Kept as macos-15-intel (matching Nugget's nightly.yml) to avoid long queues.
+    # Switch to macos-26 if you want exact parity with Nugget's release.yml.
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+      - uses: maxim-lobanov/setup-xcode@v1.7.0
+        with:
+          xcode-version: latest-stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - run: npm install
+      - run: npx tauri icon src-tauri/icons/icon.png
+      - run: |
+          if [ ! -d "src-tauri/gen/apple" ]; then
+            npx tauri ios init --ci
+          fi
+      - run: |
+          chmod +x ./build_ipa.sh
+          ./build_ipa.sh
+        env:
+          CURRENT_PROJECT_VERSION: ${{ github.run_number }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Kiwi-iOS-IPA
+          path: build/Kiwi.ipa
+
+  publish:
+    name: Publish GitHub Release
+    needs: [build-android, build-ios]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: v${{ inputs.version || format('0.1.{0}', github.run_number) }}
+        run: |
+          set -euo pipefail
+          FILES=()
+          while IFS= read -r f; do FILES+=("$f"); done < <(find artifacts -type f \( -name "*.apk" -o -name "*.ipa" \))
+          gh release create "$TAG" "${FILES[@]}" --title "Kiwi $TAG" --notes "Personal build for Android & iOS."

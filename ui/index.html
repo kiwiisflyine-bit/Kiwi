@@ -1,0 +1,264 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>Kiwi</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div id="app">
+    <!-- Top Header -->
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-dot"></span>
+        <span id="page-title">Home</span>
+      </div>
+      <div class="topbar-actions">
+        <button id="btn-sync" class="icon-btn" title="Sync Library">↻</button>
+        <button id="btn-account" class="account-pill" title="Accounts & Settings">
+          <span id="account-badge">Login</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Toast Banner -->
+    <div id="toast" class="toast hidden"></div>
+
+    <!-- Main Scroll Area -->
+    <main id="content">
+      <!-- HOME VIEW -->
+      <section id="view-home" class="view active">
+        <div id="home-status" class="muted-note"></div>
+        <div id="home-shelves"></div>
+      </section>
+
+      <!-- LIBRARY VIEW -->
+      <section id="view-library" class="view">
+        <div class="auto-cards">
+          <button class="auto-card" id="open-liked">
+            <div class="auto-icon heart">♥</div>
+            <div class="auto-meta">
+              <div class="auto-title">Liked Songs</div>
+              <div class="auto-sub" id="liked-count-sub">0 songs</div>
+            </div>
+          </button>
+          <button class="auto-card" id="open-downloads">
+            <div class="auto-icon dl">↓</div>
+            <div class="auto-meta">
+              <div class="auto-title">Downloads</div>
+              <div class="auto-sub" id="downloads-count-sub">Offline</div>
+            </div>
+          </button>
+        </div>
+
+        <div class="section-header">
+          <h3>Playlists</h3>
+          <button id="btn-new-playlist" class="text-btn">+ New</button>
+        </div>
+        <div id="library-playlists" class="list"></div>
+
+        <!-- Sub-view overlay for Liked / Downloads / Playlist detail -->
+        <div id="library-detail" class="subview hidden">
+          <div class="subview-header">
+            <button id="btn-back-library" class="icon-btn">←</button>
+            <div class="subview-title" id="subview-title">Songs</div>
+            <button id="btn-play-all" class="pill-btn">Play</button>
+          </div>
+          <div id="subview-actions" class="subview-actions"></div>
+          <div id="subview-list" class="list"></div>
+        </div>
+      </section>
+
+      <!-- SEARCH VIEW -->
+      <section id="view-search" class="view">
+        <form id="search-form" class="search-bar">
+          <input id="search-input" type="search" placeholder="Search songs, artists, playlists..." autocomplete="off" />
+          <button type="submit" class="pill-btn">Go</button>
+        </form>
+        <div class="chips" id="search-filters">
+          <button class="chip active" data-filter="songs">Songs</button>
+          <button class="chip" data-filter="videos">Videos</button>
+          <button class="chip" data-filter="playlists">Playlists</button>
+          <button class="chip" data-filter="all">All</button>
+        </div>
+        <div id="search-results" class="list"></div>
+        <button id="btn-search-more" class="secondary-btn hidden">Load more</button>
+      </section>
+    </main>
+
+    <!-- Mini Player Bar -->
+    <div id="mini-player" class="mini-player hidden">
+      <div class="mini-info" id="mini-expand">
+        <img id="mini-art" class="mini-art" src="" alt="" />
+        <div class="mini-text">
+          <div id="mini-title" class="song-title">Nothing playing</div>
+          <div id="mini-artist" class="song-sub"></div>
+        </div>
+      </div>
+      <div class="mini-controls">
+        <button id="btn-mini-like" class="icon-btn" title="Like">♡</button>
+        <button id="btn-mini-play" class="play-btn">▶</button>
+      </div>
+      <div class="mini-progress-track">
+        <div id="mini-progress-bar" class="mini-progress-bar"></div>
+      </div>
+    </div>
+
+    <!-- Bottom Tab Bar -->
+    <nav class="tabbar">
+      <button class="tab active" data-tab="home">
+        <span class="tab-ico">⌂</span>
+        <span>Home</span>
+      </button>
+      <button class="tab" data-tab="library">
+        <span class="tab-ico">♫</span>
+        <span>Library</span>
+      </button>
+      <button class="tab" data-tab="search">
+        <span class="tab-ico">⌕</span>
+        <span>Search</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- Expanded Player Modal -->
+  <div id="full-player" class="modal hidden">
+    <div class="modal-sheet full-player-sheet">
+      <div class="sheet-top">
+        <button id="btn-close-player" class="icon-btn">⌄</button>
+        <span id="player-source-badge" class="badge">STREAM</span>
+        <button id="btn-player-download" class="icon-btn" title="Download">↓</button>
+      </div>
+      <div class="fp-art-wrap">
+        <img id="fp-art" class="fp-art" src="" alt="" />
+      </div>
+      <div class="fp-meta">
+        <div id="fp-title" class="fp-title">Title</div>
+        <div id="fp-artist" class="fp-artist">Artist</div>
+      </div>
+      <input type="range" id="fp-seek" min="0" max="100" value="0" />
+      <div class="fp-times">
+        <span id="fp-cur">0:00</span>
+        <span id="fp-dur">0:00</span>
+      </div>
+      <div class="fp-controls">
+        <button id="btn-fp-like" class="icon-btn big">♡</button>
+        <button id="btn-fp-prev" class="icon-btn big">⏮</button>
+        <button id="btn-fp-play" class="play-btn big">▶</button>
+        <button id="btn-fp-next" class="icon-btn big">⏭</button>
+        <button id="btn-fp-mint" class="icon-btn big" title="Refresh PoToken">↻</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Accounts & Settings Modal -->
+  <div id="settings-modal" class="modal hidden">
+    <div class="modal-sheet">
+      <div class="sheet-top">
+        <h3>Accounts & Settings</h3>
+        <button id="btn-close-settings" class="icon-btn">✕</button>
+      </div>
+
+      <!-- Primary Account -->
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <div class="card-title">Primary YouTube Account</div>
+            <div class="card-sub">Used for Home recommendations, sync, Liked Songs & playlists.</div>
+          </div>
+          <span id="primary-pill" class="badge">Guest</span>
+        </div>
+        <div id="primary-info" class="account-detail"></div>
+        <div class="row-btns">
+          <button class="pill-btn" id="btn-login-primary">Login Primary</button>
+          <button class="secondary-btn hidden" id="btn-logout-primary">Logout</button>
+        </div>
+      </div>
+
+      <!-- Premium Account -->
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <div class="card-title">Premium Stream Account</div>
+            <div class="card-sub">Optional. Used only for streaming/downloading (e.g. 256kbps AAC). Falls back to Primary.</div>
+          </div>
+          <span id="premium-pill" class="badge">Off</span>
+        </div>
+        <div id="premium-info" class="account-detail"></div>
+        <div class="row-btns">
+          <button class="pill-btn" id="btn-login-premium">Login Premium</button>
+          <button class="secondary-btn hidden" id="btn-logout-premium">Logout</button>
+        </div>
+      </div>
+
+      <!-- Playback & PoToken -->
+      <div class="card">
+        <div class="card-title">Playback, Region & PoToken</div>
+        <label class="field">
+          <span>Country code (e.g. US, IN, GB)</span>
+          <input id="set-country" type="text" maxlength="2" placeholder="US" />
+        </label>
+        <label class="field">
+          <span>Streaming quality</span>
+          <select id="set-audio-q">
+            <option value="auto">Auto (Best compatible)</option>
+            <option value="aac256">AAC 256 (Premium)</option>
+            <option value="medium">Medium</option>
+            <option value="low">Low</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>Download quality</span>
+          <select id="set-dl-q">
+            <option value="high">High (AAC preferred)</option>
+            <option value="aac256">AAC 256 (Premium)</option>
+            <option value="standard">Standard (~96 kbps)</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>External PoToken server URL (optional bgutil)</span>
+          <input id="set-pot-url" type="url" placeholder="http://192.168.1.10:4416" />
+        </label>
+        <div class="row-btns">
+          <button class="pill-btn" id="btn-save-settings">Save</button>
+          <button class="secondary-btn" id="btn-refresh-pot">Refresh PoToken</button>
+        </div>
+        <div id="pot-status" class="muted-note"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Cookie Login Sheet -->
+  <div id="login-modal" class="modal hidden">
+    <div class="modal-sheet">
+      <div class="sheet-top">
+        <h3 id="login-modal-title">Login Primary</h3>
+        <button id="btn-close-login" class="icon-btn">✕</button>
+      </div>
+      <p class="muted-note">
+        Open <strong>music.youtube.com</strong> in a browser signed into the target account, copy the full <code>Cookie</code> request header (or Netscape <code>cookies.txt</code>), and paste it below. Must include <code>SAPISID</code> or <code>__Secure-3PSAPISID</code>.
+      </p>
+      <label class="field">
+        <span>Cookies</span>
+        <textarea id="login-cookies" rows="5" placeholder="SID=...; HSID=...; __Secure-3PSAPISID=..."></textarea>
+      </label>
+      <label class="field">
+        <span>Optional dataSyncId (only for Brand/delegated channel)</span>
+        <input id="login-datasync" type="text" placeholder="Optional" />
+      </label>
+      <div class="row-btns">
+        <button class="pill-btn" id="btn-submit-login">Verify & Save</button>
+        <button class="secondary-btn" id="btn-cancel-login">Cancel</button>
+      </div>
+      <div id="login-error" class="error-note"></div>
+    </div>
+  </div>
+
+  <!-- Hidden Audio Element -->
+  <audio id="audio" preload="auto"></audio>
+
+  <script src="po_token.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
