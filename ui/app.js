@@ -241,11 +241,22 @@
     }
   };
 
-  function startLogin(kind) {
+  async function startLogin(kind) {
     if (window.KiwiNativeLogin && typeof window.KiwiNativeLogin.openLogin === "function") {
       window.KiwiNativeLogin.openLogin(kind);
-    } else {
-      openLoginModal(kind);
+      return;
+    }
+    try {
+      const cookies = await invoke("open_native_login", { kind });
+      if (cookies && typeof cookies === "string" && cookies.trim()) {
+        await window.__kiwiOnNativeLogin(kind, cookies);
+      }
+    } catch (e) {
+      if (String(e).includes("unsupported")) {
+        openLoginModal(kind);
+      } else {
+        showToast(`Sign-in error: ${e}`, true);
+      }
     }
   }
 

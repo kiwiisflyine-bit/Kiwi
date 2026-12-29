@@ -118,6 +118,63 @@ async fn get_session_status(state: State<'_, Arc<AppState>>) -> Result<SessionSt
     })
 }
 
+#[cfg(target_os = "ios")]
+extern "C" {
+    fn kiwi_open_ios_login(
+        kind: *const std::ffi::c_char,
+        cb: extern "C" fn(
+            *const std::ffi::c_char,
+            *const std::ffi::c_char,
+            *mut std::ffi::c_void,
+        ),
+        ctx: *mut std::ffi::c_void,
+    );
+}
+
+#[cfg(target_os = "ios")]
+extern "C" fn on_ios_login_done(
+    _kind: *const std::ffi::c_char,
+    cookies: *const std::ffi::c_char,
+    ctx: *mut std::ffi::c_void,
+) {
+    if ctx.is_null() {
+        return;
+    }
+    let tx = unsafe { Box::from_raw(ctx as *mut tokio::sync::oneshot::Sender<Option<String>>) };
+    let result = if cookies.is_null() {
+        None
+    } else {
+        let s = unsafe { std::ffi::CStr::from_ptr(cookies) }
+            .to_string_lossy()
+            .into_owned();
+        if s.trim().is_empty() {
+            None
+        } else {
+            Some(s)
+        }
+    };
+    let _ = tx.send(result);
+}
+
+#[tauri::command]
+async fn open_native_login(kind: SessionKind) -> Result<Option<String>, String> {
+    #[cfg(target_os = "ios")]
+    {
+        let c_kind = std::ffi::CString::new(kind.as_str()).map_err(err_str)?;
+        let (tx, rx) = tokio::sync::oneshot::channel::<Option<String>>();
+        let ctx = Box::into_raw(Box::new(tx)) as *mut std::ffi::c_void;
+        unsafe {
+            kiwi_open_ios_login(c_kind.as_ptr(), on_ios_login_done, ctx);
+        }
+        rx.await.map_err(|_| "Login sheet closed unexpectedly".to_string())
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
+        let _ = kind;
+        Err("unsupported".into())
+    }
+}
+
 #[tauri::command]
 async fn login_with_cookies(
     kind: SessionKind,
@@ -927,6 +984,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_session_status,
+            open_native_login,
             login_with_cookies,
             logout,
             get_home_feed,
