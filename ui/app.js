@@ -698,6 +698,11 @@
         forceFresh: excludedClients.length > 0,
       });
       state.currentPlaybackInfo = info;
+      const initDur = effectiveDuration();
+      $("fp-cur").textContent = "0:00";
+      $("fp-dur").textContent = fmtTime(initDur);
+      $("fp-seek").value = 0;
+      setSeekFill(0);
       audio.src = info.stream_url;
       await audio.play().catch((err) => {
         showToast(`Audio play error: ${err?.message || err}`, true);
@@ -845,21 +850,46 @@
       playSong(state.queue[state.queueIndex]);
     }
   });
+  function effectiveDuration() {
+    const metaDur =
+      Number(state.currentPlaybackInfo?.duration_seconds) ||
+      Number(state.currentSong?.duration_seconds) ||
+      0;
+    const rawDur = Number(audio.duration);
+    const validRaw = Number.isFinite(rawDur) && rawDur > 0 ? rawDur : 0;
+
+    // Android WebView can misreport duration (e.g. 2x length) on fragmented MP4
+    // streams over HTTP 206. Prefer metadata duration when it exists and disagrees.
+    if (metaDur > 0) {
+      if (!validRaw || Math.abs(validRaw - metaDur) > 5) {
+        return metaDur;
+      }
+    }
+    return validRaw;
+  }
+
   audio.addEventListener("timeupdate", () => {
     const cur = audio.currentTime || 0;
-    const dur = audio.duration || 0;
-    const pct = dur ? (cur / dur) * 100 : 0;
+    const dur = effectiveDuration();
+    // Avoid trailing silence if a video/audio container reports extra empty time.
+    if (dur > 0 && cur >= dur + 0.5 && state.queueIndex + 1 < state.queue.length) {
+      state.queueIndex++;
+      playSong(state.queue[state.queueIndex]);
+      return;
+    }
+    const pct = dur ? Math.min(100, (cur / dur) * 100) : 0;
     $("mini-progress-bar").style.width = `${pct}%`;
     $("fp-seek").value = pct;
     setSeekFill(pct);
-    $("fp-cur").textContent = fmtTime(cur);
+    $("fp-cur").textContent = fmtTime(Math.min(cur, dur || cur));
     $("fp-dur").textContent = fmtTime(dur);
   });
   $("fp-seek").addEventListener("input", () => {
     const pct = Number($("fp-seek").value);
     setSeekFill(pct);
-    if (audio.duration) {
-      audio.currentTime = (pct / 100) * audio.duration;
+    const dur = effectiveDuration();
+    if (dur > 0) {
+      audio.currentTime = (pct / 100) * dur;
     }
   });
 

@@ -278,11 +278,17 @@ async fn handle_conn(
             let mut resp = resp;
             let body_len = upstream_cl.unwrap_or_else(|| chunk_end.saturating_sub(start) + 1);
             let resp_end = start + body_len.saturating_sub(1);
-            let (out_status, out_reason, cr_line) = if let Some(total) = total_opt {
+            let is_full_body = start == 0
+                && total_opt.is_some_and(|total| body_len >= total)
+                && range_header.is_none();
+            let (out_status, out_reason, cr_line) = if is_full_body {
+                (200u16, "OK", String::new())
+            } else if let Some(total) = total_opt {
+                let clamped_end = resp_end.min(total.saturating_sub(1));
                 (
                     206u16,
                     "Partial Content",
-                    format!("Content-Range: bytes {start}-{resp_end}/{total}\r\n"),
+                    format!("Content-Range: bytes {start}-{clamped_end}/{total}\r\n"),
                 )
             } else if range_header.is_some() {
                 (

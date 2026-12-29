@@ -9,12 +9,14 @@ use crate::innertube::json_helpers::{
 };
 use crate::models::{HomeShelf, PlaylistItem, SearchResultPage, SongItem};
 
-/// Search filter `params` matching YouTube Music InnerTube protobuf values.
+/// Search filter `params` matching YouTube Music InnerTube protobuf values (raw base64, no URL-encoding).
 pub fn search_filter_params(filter: &str) -> Option<&'static str> {
     match filter {
-        "songs" => Some("EgWKAQIIAWoKEAkQBRAKEAMQBA%3D%3D"),
-        "videos" => Some("EgWKAQIQAWoKEAkQBRAKEAMQBA%3D%3D"),
-        "playlists" => Some("EgWKAQIoAWoKEAkQBRAKEAMQBA%3D%3D"),
+        "songs" => Some("EgWKAQIIAWoKEAMQBBAKEAkQEA=="),
+        "videos" => Some("EgWKAQIQAWoKEAMQBBAKEAkQEA=="),
+        "albums" => Some("EgWKAQIYAWoKEAMQBBAKEAkQEA=="),
+        "artists" => Some("EgWKAQIgAWoKEAMQBBAKEAkQEA=="),
+        "playlists" => Some("EgWKAQIoAWoKEAMQBBAKEAkQEA=="),
         _ => None,
     }
 }
