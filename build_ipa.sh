@@ -94,29 +94,53 @@ else
 fi
 
 # Make sure Tauri's Build Rust Code phase uses our already-built libapp.a cleanly
-# (keeps xcodebuild fast and avoids stripped-PATH / code-sign issues in Xcode's /bin/sh).
+# (keeps xcodebuild fast and avoids cli-options-server.json / stripped-PATH errors).
 python3 - "$PBXPROJ" <<'PY'
 import re, sys, pathlib
 p = pathlib.Path(sys.argv[1])
 txt = p.read_text(encoding="utf-8")
-# Inspect and replace only the "Build Rust Code" shellScript body so it verifies libapp.a exists
-# and copies it if needed, rather than failing inside stripped Xcode /bin/sh.
-pattern = re.compile(
-    r'(name = "Build Rust Code";\s*(?:[^{}]|\n)*?shellScript = ")((?:\\.|[^"\\])*)(";)',
-    re.MULTILINE,
-)
-def repl(m):
-    script = (
-        'echo \\"Using prebuilt Rust staticlib from build_ipa.sh\\"\\n'
-        'test -f \\"${SRCROOT}/Externals/arm64/${CONFIGURATION}/libapp.a\\"\\n'
+
+# Replace any shellScript line inside a PBXShellScriptBuildPhase that invokes `xcode-script`
+# (we do not rely on `name = "Build Rust Code"` ordering or avoiding `{}` inside scripts).
+patched = 0
+def patch_phase(match):
+    global patched
+    block = match.group(0)
+    if "xcode-script" not in block:
+        return block
+    new_block, n = re.subn(
+        r'(shellScript = ")((?:\\.|[^"\\])*)(";)',
+        r'\1echo \\"Using prebuilt Rust staticlib from build_ipa.sh\\"\\n'
+        r'test -f \\"${SRCROOT}/Externals/arm64/${CONFIGURATION}/libapp.a\\"\\n\3',
+        block,
+        count=1,
     )
-    return m.group(1) + script + m.group(3)
-new_txt, n = pattern.subn(repl, txt)
-if n > 0:
+    if n:
+        patched += 1
+    return new_block
+
+new_txt = re.sub(
+    r'[0-9A-F]{24}\s*/\*[^*]*\*/\s*=\s*\{[^{}]*isa = PBXShellScriptBuildPhase;.*?\n\t\t\};',
+    patch_phase,
+    txt,
+    flags=re.S,
+)
+
+# Fallback: direct line replacement for any `shellScript = "...xcode-script...";`
+if patched == 0:
+    new_txt, patched = re.subn(
+        r'(shellScript = ")((?:\\.|[^"\\])*xcode-script(?:\\.|[^"\\])*)(";)',
+        r'\1echo \\"Using prebuilt Rust staticlib from build_ipa.sh\\"\\n'
+        r'test -f \\"${SRCROOT}/Externals/arm64/${CONFIGURATION}/libapp.a\\"\\n\3',
+        txt,
+    )
+
+if patched > 0:
     p.write_text(new_txt, encoding="utf-8")
-    print(f"Patched {n} 'Build Rust Code' script phase(s) in {p}")
+    print(f"Patched {patched} 'xcode-script' build phase(s) in {p}")
 else:
-    print("Note: 'Build Rust Code' phase not matched by regex; leaving project.pbxproj unchanged.")
+    print("WARNING: Could not find any 'xcode-script' shellScript phase in project.pbxproj!", file=sys.stderr)
+    sys.exit(1)
 PY
 
 XCODE_VERSION_ARGS=()

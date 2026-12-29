@@ -115,6 +115,20 @@ pub fn select_audio_candidates(formats: &[AudioFormat], preference: &str) -> Vec
         .cloned()
         .collect();
 
+    // Always append muxed MP4/H.264+AAC (e.g. itag 18) as a fallback — Android/iOS `<audio>`
+    // handles progressive MP4 reliably even when adaptive audio formats are restricted.
+    let mut muxed_mp4: Vec<AudioFormat> = formats
+        .iter()
+        .filter(|f| {
+            !f.is_audio_only()
+                && f.audio_channels > 0
+                && f.has_direct_url()
+                && f.mime_type.to_lowercase().contains("mp4")
+        })
+        .cloned()
+        .collect();
+    muxed_mp4.sort_by_key(|f| f.bitrate);
+
     if audio_only.is_empty() {
         audio_only = formats
             .iter()
@@ -148,16 +162,20 @@ pub fn select_audio_candidates(formats: &[AudioFormat], preference: &str) -> Vec
             });
         }
         _ => {
-            // For iOS & Android HTML5 <audio> compatibility, strongly prefer AAC/M4A
-            // (some Android WebViews cannot decode standalone WebM/Opus via <audio>).
+            // Strongly prefer AAC/M4A (itag 140/141) for universal Android WebView & iOS WKWebView playback.
             audio_only.sort_by(|a, b| {
-                let a_score = a.score() + if a.is_aac() { 25_000 } else { 0 };
-                let b_score = b.score() + if b.is_aac() { 25_000 } else { 0 };
+                let a_score = a.score() + if a.is_aac() { 50_000 } else { 0 };
+                let b_score = b.score() + if b.is_aac() { 50_000 } else { 0 };
                 b_score.cmp(&a_score)
             });
         }
     }
 
+    for m in muxed_mp4 {
+        if !audio_only.iter().any(|x| x.itag == m.itag) {
+            audio_only.push(m);
+        }
+    }
     audio_only
 }
 

@@ -28,6 +28,7 @@ pub struct StreamProxy {
     token: String,
     targets: Arc<RwLock<HashMap<String, ProxyTarget>>>,
     http: reqwest::Client,
+    last_status: Arc<RwLock<Option<String>>>,
 }
 
 impl StreamProxy {
@@ -37,11 +38,13 @@ impl StreamProxy {
         let token = uuid::Uuid::new_v4().simple().to_string();
         let targets: Arc<RwLock<HashMap<String, ProxyTarget>>> =
             Arc::new(RwLock::new(HashMap::new()));
+        let last_status: Arc<RwLock<Option<String>>> = Arc::new(RwLock::new(None));
         let http = reqwest::Client::builder().build()?;
 
         let targets_bg = Arc::clone(&targets);
         let http_bg = http.clone();
         let token_bg = token.clone();
+        let status_bg = Arc::clone(&last_status);
 
         tokio::spawn(async move {
             loop {
@@ -50,8 +53,11 @@ impl StreamProxy {
                         let t = Arc::clone(&targets_bg);
                         let h = http_bg.clone();
                         let tok = token_bg.clone();
+                        let st = Arc::clone(&status_bg);
                         tokio::spawn(async move {
-                            let _ = handle_conn(socket, t, h, tok).await;
+                            if let Err(e) = handle_conn(socket, t, h, tok, st.clone()).await {
+                                *st.write().await = Some(format!("proxy error: {e}"));
+                            }
                         });
                     }
                     Err(e) => {
@@ -67,6 +73,7 @@ impl StreamProxy {
             token,
             targets,
             http,
+            last_status,
         })
     }
 
@@ -75,9 +82,26 @@ impl StreamProxy {
         format!("http://127.0.0.1:{}/stream/{}?t={}", self.port, id, self.token)
     }
 
+    pub async fn last_status(&self) -> Option<String> {
+        self.last_status.read().await.clone()
+    }
+
     #[allow(dead_code)]
     pub fn http(&self) -> &reqwest::Client {
         &self.http
+    }
+}
+
+fn clean_media_mime(raw: &str) -> String {
+    // Strip `; codecs="..."` so Android WebView MediaPlayer accepts the stream cleanly.
+    let base = raw.split(';').next().unwrap_or(raw).trim().to_lowercase();
+    match base.as_str() {
+        "audio/mp4" | "audio/x-m4a" | "audio/m4a" => "audio/mp4".to_string(),
+        "audio/webm" => "audio/webm".to_string(),
+        "audio/mpeg" | "audio/mp3" => "audio/mpeg".to_string(),
+        "video/mp4" => "video/mp4".to_string(),
+        _ if !base.is_empty() => base,
+        _ => "audio/mp4".to_string(),
     }
 }
 
@@ -86,6 +110,7 @@ async fn handle_conn(
     targets: Arc<RwLock<HashMap<String, ProxyTarget>>>,
     http: reqwest::Client,
     expected_token: String,
+    last_status: Arc<RwLock<Option<String>>>,
 ) -> anyhow::Result<()> {
     let (reader, mut writer) = socket.split();
     let mut buf = BufReader::new(reader);
@@ -168,15 +193,29 @@ async fn handle_conn(
                 // Always send a Range header so googlevideo CDN edges stream immediately.
                 req = req.header("Range", "bytes=0-");
             }
-            let mut resp = req.send().await?;
+            let mut resp = match req.send().await {
+                Ok(r) => r,
+                Err(e) => {
+                    *last_status.write().await = Some(format!("upstream error: {e}"));
+                    let body = format!("upstream error: {e}");
+                    let head = format!(
+                        "HTTP/1.1 502 Bad Gateway\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = writer.write_all(head.as_bytes()).await;
+                    let _ = writer.write_all(body.as_bytes()).await;
+                    return Ok(());
+                }
+            };
             let status = resp.status();
             let reason = status.canonical_reason().unwrap_or("OK");
-            let ct = resp
+            let ct_raw = resp
                 .headers()
                 .get("content-type")
                 .and_then(|v| v.to_str().ok())
                 .unwrap_or(&mime_type)
                 .to_string();
+            let ct = clean_media_mime(&ct_raw);
             let cl = resp
                 .headers()
                 .get("content-length")
@@ -187,6 +226,15 @@ async fn handle_conn(
                 .get("content-range")
                 .and_then(|v| v.to_str().ok())
                 .map(String::from);
+
+            *last_status.write().await = Some(format!(
+                "HTTP {} ct={} raw_ct={} range={} cl={}",
+                status.as_u16(),
+                ct,
+                ct_raw,
+                range_header.as_deref().unwrap_or("none"),
+                cl.as_deref().unwrap_or("?")
+            ));
 
             let mut head = format!(
                 "HTTP/1.1 {} {reason}\r\nContent-Type: {ct}\r\nAccept-Ranges: bytes\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n",
@@ -210,6 +258,7 @@ async fn handle_conn(
             }
         }
         ProxyTarget::Local { path, mime_type } => {
+            let ct = clean_media_mime(&mime_type);
             let mut file = tokio::fs::File::open(&path).await?;
             let total = file.metadata().await?.len();
             let (start, end, is_partial) = parse_range(range_header.as_deref(), total);
@@ -217,11 +266,11 @@ async fn handle_conn(
 
             let head = if is_partial {
                 format!(
-                    "HTTP/1.1 206 Partial Content\r\nContent-Type: {mime_type}\r\nAccept-Ranges: bytes\r\nContent-Range: bytes {start}-{end}/{total}\r\nContent-Length: {length}\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n"
+                    "HTTP/1.1 206 Partial Content\r\nContent-Type: {ct}\r\nAccept-Ranges: bytes\r\nContent-Range: bytes {start}-{end}/{total}\r\nContent-Length: {length}\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n"
                 )
             } else {
                 format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: {mime_type}\r\nAccept-Ranges: bytes\r\nContent-Length: {total}\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n"
+                    "HTTP/1.1 200 OK\r\nContent-Type: {ct}\r\nAccept-Ranges: bytes\r\nContent-Length: {total}\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n"
                 )
             };
             writer.write_all(head.as_bytes()).await?;

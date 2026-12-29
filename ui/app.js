@@ -31,7 +31,7 @@
     el.style.borderColor = isErr ? "#e25d5d" : "#7cc43e";
     el.classList.remove("hidden");
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => el.classList.add("hidden"), 3200);
+    toastTimer = setTimeout(() => el.classList.add("hidden"), isErr ? 7500 : 3200);
   }
 
   function fmtTime(sec) {
@@ -597,6 +597,7 @@
         artist: song.artist,
         thumbnailUrl: song.thumbnail_url || null,
       });
+      state.currentPlaybackInfo = info;
       audio.src = info.stream_url;
       await audio.play().catch((err) => {
         showToast(`Audio play error: ${err?.message || err}`, true);
@@ -611,11 +612,17 @@
     }
   }
 
-  audio.addEventListener("error", () => {
+  audio.addEventListener("error", async () => {
     const code = audio.error ? audio.error.code : "?";
     const msg = audio.error && audio.error.message ? audio.error.message : `MediaError code ${code}`;
+    let proxyDiag = "";
+    try {
+      proxyDiag = await invoke("get_last_proxy_status");
+    } catch (_) {}
+    const info = state.currentPlaybackInfo;
+    const meta = info ? ` [${info.client_name} itag=${info.itag} ${info.mime_type}]` : "";
     $("mini-artist").textContent = `Audio error (${code})`;
-    showToast(`Audio error: ${msg}`, true);
+    showToast(`Audio error: ${msg}${meta} | ${proxyDiag}`, true);
   });
 
   async function triggerDownload(song) {

@@ -367,8 +367,9 @@ impl StreamResolver {
             };
 
             let Some(format) = picked else {
-                // Playback fallback: HLS manifest (e.g. IOS client SABR-only responses).
-                if !for_download {
+                // Playback fallback: HLS manifest (ONLY on iOS — Android WebView `<audio>`
+                // cannot decode application/x-mpegURL and throws "no supported source was found").
+                if !for_download && cfg!(target_os = "ios") {
                     if let Some(hls) = streaming_data
                         .get("hlsManifestUrl")
                         .and_then(|u| u.as_str())

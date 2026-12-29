@@ -654,6 +654,15 @@ async fn store_potoken(
 }
 
 #[tauri::command]
+async fn get_last_proxy_status(state: State<'_, Arc<AppState>>) -> Result<String, String> {
+    Ok(state
+        .proxy
+        .last_status()
+        .await
+        .unwrap_or_else(|| "no proxy request received yet".to_string()))
+}
+
+#[tauri::command]
 async fn clear_potoken_cache(state: State<'_, Arc<AppState>>) -> Result<(), String> {
     state.po_cache.invalidate_all().await;
     state.stream_cache.clear().await;
@@ -722,6 +731,7 @@ pub fn run() {
             botguard_generate_it,
             store_potoken,
             clear_potoken_cache,
+            get_last_proxy_status,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Kiwi");
