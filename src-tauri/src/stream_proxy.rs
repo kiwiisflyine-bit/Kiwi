@@ -195,7 +195,7 @@ async fn handle_conn(
             };
             let end_opt = match (req_end_opt, total_opt) {
                 (Some(e), Some(t)) if t > 0 => Some(e.min(t - 1)),
-                (Some(e), None) => Some(e),
+                (Some(e), _) => Some(e),
                 (None, Some(t)) if t > 0 => Some(t - 1),
                 (None, _) => None,
             };
