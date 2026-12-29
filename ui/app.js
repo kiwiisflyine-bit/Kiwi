@@ -16,6 +16,11 @@
 
   const state = {
     tab: "home",
+    homeChips: [],
+    selectedHomeChip: null,
+    homeContinuation: null,
+    homeCache: null,
+    homeSeenIds: new Set(),
     searchFilter: "songs",
     searchContinuation: null,
     searchQuery: "",
@@ -83,25 +88,30 @@
 
   function markPlayingRows() {
     const activeId = state.currentSong?.id;
-    document.querySelectorAll(".row[data-song-id]").forEach((row) => {
+    document.querySelectorAll(".row[data-song-id], .home-song-row[data-song-id]").forEach((row) => {
       row.classList.toggle("playing", !!activeId && row.dataset.songId === activeId);
     });
   }
 
   function renderHomeSkeleton() {
-    $("home-shelves").innerHTML = [0, 1]
-      .map(
-        () => `
-        <div class="skel-shelf">
-          <div class="skel-line"></div>
-          <div class="shelf-row">
-            <div class="skel-card"></div>
-            <div class="skel-card"></div>
-            <div class="skel-card"></div>
-          </div>
-        </div>`
-      )
+    const gridRows = Array.from({ length: 4 })
+      .map(() => `<div class="skel-row" style="height:58px;margin:0"></div>`)
       .join("");
+    $("home-shelves").innerHTML = `
+      <div class="skel-shelf">
+        <div class="skel-line"></div>
+        <div class="home-song-grid" style="--grid-rows:4;grid-auto-columns:min(296px,82vw)">
+          ${gridRows}
+        </div>
+      </div>
+      <div class="skel-shelf">
+        <div class="skel-line" style="width:168px"></div>
+        <div class="shelf-row">
+          <div class="skel-card" style="flex:0 0 156px;height:198px"></div>
+          <div class="skel-card" style="flex:0 0 156px;height:198px"></div>
+          <div class="skel-card" style="flex:0 0 156px;height:198px"></div>
+        </div>
+      </div>`;
   }
 
   function renderListSkeleton(container, count = 5) {
@@ -118,9 +128,11 @@
     $(`view-${tab}`).classList.add("active");
     document.querySelector(`.tab[data-tab="${tab}"]`).classList.add("active");
     $("page-title").textContent = tab[0].toUpperCase() + tab.slice(1);
-    if (tab !== "library") $("library-detail").classList.add("hidden");
+    if (tab !== "library" && state.currentPlaylistId !== "__history__") {
+      $("library-detail").classList.add("hidden");
+    }
     if (tab === "library") refreshLibrary();
-    if (tab === "home") loadHome();
+    if (tab === "home" && !state.homeCache) loadHome();
   }
 
   document.querySelectorAll(".tab").forEach((btn) => {
@@ -222,7 +234,7 @@
       await refreshSessionStatus();
       if (kind === "primary") {
         await runSync();
-        loadHome();
+        loadHome(true);
       }
     } catch (e) {
       showToast(`Sign-in verification failed: ${e}`, true);
@@ -265,7 +277,7 @@
       await refreshSessionStatus();
       if (state.loginKind === "primary") {
         await runSync();
-        loadHome();
+        loadHome(true);
       }
     } catch (e) {
       $("login-error").textContent = String(e);
@@ -278,6 +290,7 @@
     await invoke("logout", { kind: "primary" });
     showToast("Logged out of Primary");
     await refreshSessionStatus();
+    loadHome(true);
   });
   $("btn-logout-premium").addEventListener("click", async () => {
     await invoke("logout", { kind: "premium" });
@@ -294,7 +307,7 @@
     };
     await invoke("save_settings", { settings });
     showToast("Settings saved");
-    loadHome();
+    loadHome(true);
   });
 
   async function refreshPoToken(videoId) {
@@ -317,52 +330,266 @@
     showToast(ok ? "PoToken refreshed" : "Using direct fallback clients", !ok);
   });
 
-  // ---- Home ----
-  async function loadHome() {
-    if (!$("home-shelves").children.length) {
+  // ---- Home (Nugget Layout: Chips + 4-row Song Grids + Square Cards) ----
+  function renderHomeChips() {
+    const bar = $("home-chips");
+    bar.innerHTML = "";
+    const chips = state.homeChips || [];
+    if (!chips.length) {
+      bar.classList.add("hidden");
+      return;
+    }
+    bar.classList.remove("hidden");
+
+    if (state.selectedHomeChip) {
+      const clearBtn = document.createElement("button");
+      clearBtn.className = "home-chip-clear";
+      clearBtn.setAttribute("aria-label", "Clear selected tag");
+      clearBtn.innerHTML = ICONS.close;
+      clearBtn.addEventListener("click", () => selectHomeChip(null));
+      bar.appendChild(clearBtn);
+    }
+
+    chips.forEach((chip) => {
+      const active = state.selectedHomeChip && state.selectedHomeChip.title === chip.title;
+      const btn = document.createElement("button");
+      btn.className = "chip" + (active ? " active" : "");
+      btn.textContent = chip.title;
+      btn.addEventListener("click", () => {
+        if (active) selectHomeChip(null);
+        else selectHomeChip(chip);
+      });
+      bar.appendChild(btn);
+    });
+  }
+
+  function renderHomeShelfElement(shelf) {
+    const div = document.createElement("div");
+    div.className = "shelf";
+
+    const head = document.createElement("div");
+    head.className = "home-section-head";
+    const h = document.createElement("h3");
+    h.textContent = shelf.title;
+    head.appendChild(h);
+    div.appendChild(head);
+
+    const items = shelf.items || [];
+    const activeId = state.currentSong?.id;
+
+    // Extract playable songs list for queue playback.
+    const songsOnly = items
+      .filter((it) => it && it.kind === "song")
+      .map((it) => it);
+
+    if (shelf.layout === "songs_grid" && songsOnly.length) {
+      const grid = document.createElement("div");
+      grid.className = "home-song-grid";
+      const rows = Math.max(1, Math.min(4, songsOnly.length));
+      grid.style.setProperty("--grid-rows", String(rows));
+
+      songsOnly.forEach((song, idx) => {
+        const row = document.createElement("div");
+        row.className = "home-song-row" + (activeId && song.id === activeId ? " playing" : "");
+        row.dataset.songId = song.id;
+        row.style.animationDelay = `${Math.min(idx, 12) * 18}ms`;
+        row.innerHTML = `
+          <img src="${esc(song.thumbnail_url || "")}" alt="" loading="lazy" />
+          <div class="row-meta">
+            <div class="song-title">${esc(song.title)}</div>
+            <div class="song-sub">${esc(song.artist)}${song.duration_text ? ` • ${esc(song.duration_text)}` : ""}</div>
+          </div>
+          <button class="icon-btn like-btn ${song.is_liked ? "liked" : ""}" title="Like" aria-label="Like">${song.is_liked ? ICONS.heartFilled : ICONS.heartOutline}</button>
+        `;
+        row.querySelector(".row-meta").addEventListener("click", () => playFromList(songsOnly, idx));
+        row.querySelector("img").addEventListener("click", () => playFromList(songsOnly, idx));
+        row.querySelector(".like-btn").addEventListener("click", async (ev) => {
+          ev.stopPropagation();
+          const btn = ev.currentTarget;
+          const next = !song.is_liked;
+          try {
+            await invoke("toggle_like", { song, like: next });
+            song.is_liked = next;
+            btn.innerHTML = next ? ICONS.heartFilled : ICONS.heartOutline;
+            btn.classList.toggle("liked", next);
+            if (state.currentSong?.id === song.id) {
+              state.currentSong.is_liked = next;
+              updateLikeIcons(next);
+            }
+            showToast(next ? "Added to Liked Songs" : "Removed from Liked Songs");
+          } catch (e) {
+            showToast(`Like error: ${e}`, true);
+          }
+        });
+        grid.appendChild(row);
+      });
+      div.appendChild(grid);
+      return div;
+    }
+
+    // Horizontal square card carousel (mixed items: songs & playlists).
+    const row = document.createElement("div");
+    row.className = "shelf-row";
+    items.forEach((item, idx) => {
+      const isPlaylist = item.kind === "playlist";
+      const card = document.createElement("button");
+      card.className = "shelf-card";
+      card.style.animationDelay = `${Math.min(idx, 8) * 28}ms`;
+      const sub = isPlaylist
+        ? (item.song_count ? `${item.song_count} songs` : (item.subtitle || "Playlist"))
+        : (item.artist || "YouTube Music");
+      const title = isPlaylist ? item.name : item.title;
+      card.innerHTML = `
+        <div class="shelf-art-wrap">
+          <img src="${esc(item.thumbnail_url || "")}" alt="" loading="lazy" />
+          ${isPlaylist ? `<span class="shelf-kind-pill">Playlist</span>` : `<span class="shelf-play-badge">${ICONS.play}</span>`}
+        </div>
+        <div class="song-title">${esc(title)}</div>
+        <div class="song-sub">${esc(sub)}</div>
+      `;
+      card.addEventListener("click", () => {
+        if (isPlaylist) {
+          openPlaylist(item, true);
+        } else {
+          const songIdx = songsOnly.findIndex((s) => s.id === item.id);
+          playFromList(songsOnly, songIdx >= 0 ? songIdx : 0);
+        }
+      });
+      row.appendChild(card);
+    });
+    div.appendChild(row);
+    return div;
+  }
+
+  function renderHomeShelves(shelves, append = false) {
+    const wrap = $("home-shelves");
+    if (!append) {
+      wrap.innerHTML = "";
+      state.homeSeenIds = new Set();
+    }
+    if (!append && (!shelves || !shelves.length)) {
+      $("home-status").textContent = "No recommendations yet. Sign in to Primary or search for a song.";
+      return;
+    }
+    $("home-status").textContent = "";
+    (shelves || []).forEach((shelf) => {
+      if (!shelf || !shelf.items || !shelf.items.length) return;
+      if (state.homeSeenIds.has(shelf.id)) return;
+      state.homeSeenIds.add(shelf.id);
+      wrap.appendChild(renderHomeShelfElement(shelf));
+    });
+  }
+
+  async function selectHomeChip(chip) {
+    const isAllReset = chip && chip.title.toLowerCase() === "all" && !chip.params;
+    if (!chip || isAllReset) {
+      state.selectedHomeChip = null;
+      renderHomeChips();
+      if (state.homeCache) {
+        state.homeContinuation = state.homeCache.continuation || null;
+        renderHomeShelves(state.homeCache.shelves, false);
+        $("btn-home-more").classList.toggle("hidden", !state.homeContinuation);
+      } else {
+        loadHome(true);
+      }
+      return;
+    }
+
+    state.selectedHomeChip = chip;
+    renderHomeChips();
+    renderHomeSkeleton();
+    $("home-status").textContent = "";
+    $("btn-home-more").classList.add("hidden");
+
+    try {
+      const feed = await invoke("get_home_feed", {
+        params: chip.params || null,
+        continuation: null,
+      });
+      if (!state.selectedHomeChip || state.selectedHomeChip.title !== chip.title) return;
+      state.homeContinuation = feed.continuation || null;
+      renderHomeShelves(feed.shelves, false);
+      $("btn-home-more").classList.toggle("hidden", !state.homeContinuation);
+    } catch (e) {
+      state.selectedHomeChip = null;
+      renderHomeChips();
+      if (state.homeCache) renderHomeShelves(state.homeCache.shelves, false);
+      showToast(`Topic load failed: ${e}`, true);
+    }
+  }
+
+  async function loadHome(force = false) {
+    if (!force && state.homeCache && !state.selectedHomeChip) {
+      renderHomeChips();
+      renderHomeShelves(state.homeCache.shelves, false);
+      $("btn-home-more").classList.toggle("hidden", !state.homeContinuation);
+      return;
+    }
+    if (!$("home-shelves").children.length || force) {
       renderHomeSkeleton();
     }
     $("home-status").textContent = "";
+    $("btn-home-more").classList.add("hidden");
     try {
-      const shelves = await invoke("get_home_feed");
-      const wrap = $("home-shelves");
-      wrap.innerHTML = "";
-      if (!shelves.length) {
-        $("home-status").textContent = "No recommendations yet. Sign in to Primary or search for a song.";
-        return;
-      }
-      shelves.forEach((shelf) => {
-        const div = document.createElement("div");
-        div.className = "shelf";
-        const h = document.createElement("h3");
-        h.textContent = shelf.title;
-        div.appendChild(h);
-
-        const row = document.createElement("div");
-        row.className = "shelf-row";
-        shelf.items.forEach((song, idx) => {
-          const card = document.createElement("button");
-          card.className = "shelf-card";
-          card.style.animationDelay = `${Math.min(idx, 8) * 35}ms`;
-          card.innerHTML = `
-            <div class="shelf-art-wrap">
-              <img src="${esc(song.thumbnail_url || "")}" alt="" loading="lazy" />
-              <span class="shelf-play-badge">${ICONS.play}</span>
-            </div>
-            <div class="song-title">${esc(song.title)}</div>
-            <div class="song-sub">${esc(song.artist)}</div>
-          `;
-          card.addEventListener("click", () => playFromList(shelf.items, idx));
-          row.appendChild(card);
-        });
-        div.appendChild(row);
-        wrap.appendChild(div);
+      const feed = await invoke("get_home_feed", {
+        params: null,
+        continuation: null,
       });
+      state.homeChips = feed.chips || [];
+      state.selectedHomeChip = null;
+      state.homeContinuation = feed.continuation || null;
+      state.homeCache = feed;
+      renderHomeChips();
+      renderHomeShelves(feed.shelves, false);
+      $("btn-home-more").classList.toggle("hidden", !state.homeContinuation);
     } catch (e) {
       $("home-shelves").innerHTML = "";
       $("home-status").textContent = `Home error: ${e}`;
     }
   }
+
+  async function loadMoreHome() {
+    if (!state.homeContinuation) return;
+    const btn = $("btn-home-more");
+    btn.disabled = true;
+    btn.textContent = "Loading...";
+    try {
+      const feed = await invoke("get_home_feed", {
+        params: null,
+        continuation: state.homeContinuation,
+      });
+      state.homeContinuation = feed.continuation || null;
+      renderHomeShelves(feed.shelves, true);
+      if (state.homeCache && !state.selectedHomeChip) {
+        state.homeCache.continuation = state.homeContinuation;
+        state.homeCache.shelves = [...state.homeCache.shelves, ...(feed.shelves || [])];
+      }
+      btn.classList.toggle("hidden", !state.homeContinuation);
+    } catch (e) {
+      showToast(`Load more failed: ${e}`, true);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Load more";
+    }
+  }
+
+  $("btn-home-more").addEventListener("click", loadMoreHome);
+
+  async function openHistory() {
+    state.currentPlaylistId = "__history__";
+    $("subview-title").textContent = "History";
+    $("subview-actions").innerHTML = "";
+    renderListSkeleton($("subview-list"), 6);
+    $("library-detail").classList.remove("hidden");
+    try {
+      const songs = await invoke("get_play_history");
+      state.subviewSongs = songs;
+      renderSongList($("subview-list"), songs);
+    } catch (e) {
+      $("subview-list").innerHTML = `<div class="error-note">${esc(String(e))}</div>`;
+    }
+  }
+  $("btn-history").addEventListener("click", openHistory);
 
   // ---- Library & Sync ----
   async function runSync() {
@@ -377,6 +604,8 @@
         showToast(`Synced ${res.liked_count} liked songs, ${res.playlist_count} playlists`);
       }
       await refreshLibrary();
+      state.homeCache = null;
+      if (state.tab === "home") loadHome(true);
     } catch (e) {
       showToast(`Sync failed: ${e}`, true);
     } finally {
@@ -566,7 +795,8 @@
 
   $("btn-back-library").addEventListener("click", () => {
     $("library-detail").classList.add("hidden");
-    refreshLibrary();
+    state.currentPlaylistId = null;
+    if (state.tab === "library") refreshLibrary();
   });
 
   $("btn-play-all").addEventListener("click", () => {

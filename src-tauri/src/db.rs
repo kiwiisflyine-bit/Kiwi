@@ -600,6 +600,66 @@ impl Database {
         Ok(())
     }
 
+    pub fn get_recent_songs(&self, limit: usize) -> Result<Vec<SongItem>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT s.id, s.title, s.artist, s.album, s.duration_text, s.duration_seconds, s.thumbnail_url,
+                    s.is_liked, EXISTS(SELECT 1 FROM downloads d WHERE d.video_id = s.id)
+             FROM play_history h
+             JOIN songs s ON s.id = h.video_id
+             GROUP BY s.id
+             ORDER BY MAX(h.played_at) DESC
+             LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![limit as i64], |r| {
+            Ok(SongItem {
+                id: r.get(0)?,
+                title: r.get(1)?,
+                artist: r.get(2)?,
+                album: r.get(3)?,
+                duration_text: r.get(4)?,
+                duration_seconds: r.get::<_, Option<i64>>(5)?.map(|v| v as u64),
+                thumbnail_url: r.get(6)?,
+                is_liked: r.get::<_, i64>(7)? != 0,
+                is_downloaded: r.get::<_, i64>(8)? != 0,
+                set_video_id: None,
+            })
+        })?;
+        Ok(rows.filter_map(Result::ok).collect())
+    }
+
+    pub fn get_forgotten_favorites(&self, limit: usize) -> Result<Vec<SongItem>> {
+        let conn = self.conn.lock().unwrap();
+        let cutoff = Self::now_ts() - 14 * 86_400;
+        let mut stmt = conn.prepare(
+            "SELECT s.id, s.title, s.artist, s.album, s.duration_text, s.duration_seconds, s.thumbnail_url,
+                    s.is_liked, EXISTS(SELECT 1 FROM downloads d WHERE d.video_id = s.id),
+                    MAX(h.played_at) AS last_played
+             FROM songs s
+             LEFT JOIN play_history h ON h.video_id = s.id
+             WHERE s.is_liked = 1
+             GROUP BY s.id
+             HAVING last_played IS NULL OR last_played < ?1
+             ORDER BY COALESCE(last_played, 0) ASC, COALESCE(s.liked_position, 999999) DESC
+             LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![cutoff, limit as i64], |r| {
+            Ok(SongItem {
+                id: r.get(0)?,
+                title: r.get(1)?,
+                artist: r.get(2)?,
+                album: r.get(3)?,
+                duration_text: r.get(4)?,
+                duration_seconds: r.get::<_, Option<i64>>(5)?.map(|v| v as u64),
+                thumbnail_url: r.get(6)?,
+                is_liked: r.get::<_, i64>(7)? != 0,
+                is_downloaded: r.get::<_, i64>(8)? != 0,
+                set_video_id: None,
+            })
+        })?;
+        Ok(rows.filter_map(Result::ok).collect())
+    }
+
     pub fn is_song_liked(&self, video_id: &str) -> bool {
         let conn = self.conn.lock().unwrap();
         conn.query_row(

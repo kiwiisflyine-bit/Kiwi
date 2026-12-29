@@ -157,6 +157,25 @@ impl InnerTubeClient {
         self.post("search", &body, client).await
     }
 
+    pub async fn next(
+        &self,
+        video_id: &str,
+        playlist_id: Option<&str>,
+    ) -> Result<Value, InnerTubeError> {
+        let client = &self.default_client;
+        let mut body = json!({
+            "context": self.context_value(client).await,
+            "videoId": video_id,
+            "isAudioOnly": true
+        });
+        if let Some(pid) = playlist_id {
+            body.as_object_mut()
+                .unwrap()
+                .insert("playlistId".into(), json!(pid));
+        }
+        self.post("next", &body, client).await
+    }
+
     pub async fn player(
         &self,
         video_id: &str,

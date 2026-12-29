@@ -87,9 +87,31 @@ pub struct PlaylistItem {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct HomeShelf {
+pub struct HomeChip {
     pub title: String,
-    pub items: Vec<SongItem>,
+    pub params: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum HomeItem {
+    Song(SongItem),
+    Playlist(PlaylistItem),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HomeShelf {
+    pub id: String,
+    pub title: String,
+    pub layout: String, // "songs_grid" | "cards"
+    pub items: Vec<HomeItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HomeFeedResponse {
+    pub chips: Vec<HomeChip>,
+    pub shelves: Vec<HomeShelf>,
+    pub continuation: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

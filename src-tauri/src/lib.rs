@@ -18,12 +18,12 @@ use crate::downloads::DownloadManager;
 use crate::innertube::json_helpers::extract_continuation_token;
 use crate::innertube::InnerTubeClient;
 use crate::library::{
-    parse_home_shelves, parse_library_playlists, parse_playlist_songs, parse_search_results,
-    playlist_browse_id, search_filter_params,
+    parse_home_continuation, parse_home_page, parse_library_playlists, parse_playlist_songs,
+    parse_radio_songs, parse_search_results, playlist_browse_id, search_filter_params,
 };
 use crate::models::{
-    AccountInfo, AppSettings, DownloadEntry, HomeShelf, PlaybackInfo, PlaylistItem,
-    SearchResultPage, SessionKind, SessionStatus, SongItem, SyncSummary,
+    AccountInfo, AppSettings, DownloadEntry, HomeFeedResponse, HomeItem, HomeShelf, PlaybackInfo,
+    PlaylistItem, SearchResultPage, SessionKind, SessionStatus, SongItem, SyncSummary,
 };
 use crate::stream_proxy::{ProxyTarget, StreamProxy};
 use crate::streaming::{
@@ -177,39 +177,225 @@ async fn logout(kind: SessionKind, state: State<'_, Arc<AppState>>) -> Result<()
 // ---- Home & Search (Primary account) ----
 
 #[tauri::command]
-async fn get_home_feed(state: State<'_, Arc<AppState>>) -> Result<Vec<HomeShelf>, String> {
+async fn get_home_feed(
+    params: Option<String>,
+    continuation: Option<String>,
+    state: State<'_, Arc<AppState>>,
+) -> Result<HomeFeedResponse, String> {
     let _ = state.primary_client.ensure_visitor_data().await;
     let pot = state.po_cache.get_session_token().await;
-    let mut shelves = match state
+
+    // Continuation request: fetch next batch of Home shelves.
+    if let Some(cont) = continuation.as_deref().filter(|s| !s.trim().is_empty()) {
+        let json = state
+            .primary_client
+            .browse(None, None, Some(cont), pot.as_deref())
+            .await
+            .map_err(err_str)?;
+        return Ok(parse_home_continuation(&json, &state.db));
+    }
+
+    let chip_params = params.as_deref().filter(|s| !s.trim().is_empty());
+
+    // Topic/mood chip filter request: return matching server sections directly.
+    if let Some(p) = chip_params {
+        let json = state
+            .primary_client
+            .browse(Some("FEmusic_home"), Some(p), None, pot.as_deref())
+            .await
+            .map_err(err_str)?;
+        let mut feed = parse_home_page(&json, &state.db);
+        // Ensure a stable unique id per chip shelf.
+        let mut seen = std::collections::HashSet::new();
+        feed.shelves.retain(|s| seen.insert(s.id.clone()));
+        return Ok(feed);
+    }
+
+    // Default Home feed: server shelves + Nugget supplementary sections.
+    let mut feed = match state
         .primary_client
         .browse(Some("FEmusic_home"), None, None, pot.as_deref())
         .await
     {
-        Ok(json) => parse_home_shelves(&json, &state.db),
-        Err(_) => Vec::new(),
+        Ok(json) => parse_home_page(&json, &state.db),
+        Err(_) => HomeFeedResponse {
+            chips: vec![],
+            shelves: vec![],
+            continuation: None,
+        },
     };
 
-    // Guest fallback: if FEmusic_home returns empty or fails without login, load Explore/Charts
-    // so users always get a default playable Home screen even signed out (like Nugget).
-    if shelves.is_empty() {
+    // Guest fallback: load Explore / Charts so users always get a playable Home screen.
+    if feed.shelves.is_empty() {
         if let Ok(explore) = state
             .primary_client
             .browse(Some("FEmusic_explore"), None, None, None)
             .await
         {
-            shelves = parse_home_shelves(&explore, &state.db);
+            let ex = parse_home_page(&explore, &state.db);
+            if !ex.shelves.is_empty() {
+                if feed.chips.is_empty() {
+                    feed.chips = ex.chips;
+                }
+                feed.shelves = ex.shelves;
+                feed.continuation = ex.continuation;
+            }
         }
     }
-    if shelves.is_empty() {
+    if feed.shelves.is_empty() {
         if let Ok(charts) = state
             .primary_client
             .browse(Some("FEmusic_charts"), None, None, None)
             .await
         {
-            shelves = parse_home_shelves(&charts, &state.db);
+            let ch = parse_home_page(&charts, &state.db);
+            if feed.chips.is_empty() {
+                feed.chips = ch.chips;
+            }
+            feed.shelves = ch.shelves;
+            feed.continuation = ch.continuation;
         }
     }
-    Ok(shelves)
+
+    let mut seen_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut ordered: Vec<HomeShelf> = Vec::new();
+    for s in feed.shelves.drain(..) {
+        if !s.items.is_empty() && seen_ids.insert(s.id.clone()) {
+            ordered.push(s);
+        }
+    }
+
+    let is_logged_in = state.primary_client.current_auth().await.is_logged_in();
+
+    // Local & personalized supplementary sections matching Nugget's HomeViewModel.
+    let mut supplements: Vec<(i32, HomeShelf)> = Vec::new();
+
+    if !seen_ids.contains("quick_picks") {
+        if let Ok(mut liked) = state.db.get_liked_songs() {
+            if !liked.is_empty() {
+                // Light deterministic-per-load shuffle using current nanos.
+                let seed = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.subsec_nanos() as usize)
+                    .unwrap_or(0);
+                let len = liked.len();
+                for i in 0..len {
+                    let j = (i * 31 + seed) % len;
+                    liked.swap(i, j);
+                }
+                let items = liked.into_iter().take(16).map(HomeItem::Song).collect();
+                supplements.push((
+                    100,
+                    HomeShelf {
+                        id: "quick_picks".into(),
+                        title: "Quick Picks".into(),
+                        layout: "songs_grid".into(),
+                        items,
+                    },
+                ));
+            }
+        }
+    }
+
+    if !seen_ids.contains("keep_listening") {
+        if let Ok(recent) = state.db.get_recent_songs(12) {
+            if !recent.is_empty() {
+                let items = recent.into_iter().map(HomeItem::Song).collect();
+                supplements.push((
+                    80,
+                    HomeShelf {
+                        id: "keep_listening".into(),
+                        title: "Keep Listening".into(),
+                        layout: "cards".into(),
+                        items,
+                    },
+                ));
+            }
+        }
+    }
+
+    if !seen_ids.contains("forgotten_favorites") {
+        if let Ok(forgotten) = state.db.get_forgotten_favorites(12) {
+            if !forgotten.is_empty() {
+                let items = forgotten.into_iter().map(HomeItem::Song).collect();
+                supplements.push((
+                    60,
+                    HomeShelf {
+                        id: "forgotten_favorites".into(),
+                        title: "Forgotten Favorites".into(),
+                        layout: "songs_grid".into(),
+                        items,
+                    },
+                ));
+            }
+        }
+    }
+
+    if is_logged_in {
+        if let Ok(liked) = state.db.get_liked_songs() {
+            if !liked.is_empty() {
+                let seed_idx = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| (d.as_secs() as usize) % liked.len())
+                    .unwrap_or(0);
+                let seed_id = liked[seed_idx].id.clone();
+                let radio_id = format!("RDAMVM{seed_id}");
+                if let Ok(radio_json) = state
+                    .primary_client
+                    .next(&seed_id, Some(&radio_id))
+                    .await
+                {
+                    let radio_songs: Vec<HomeItem> = parse_radio_songs(&radio_json, &state.db)
+                        .into_iter()
+                        .filter(|s| s.id != seed_id)
+                        .take(12)
+                        .map(HomeItem::Song)
+                        .collect();
+                    if !radio_songs.is_empty() {
+                        supplements.push((
+                            50,
+                            HomeShelf {
+                                id: "daily_discover".into(),
+                                title: "Daily Discover".into(),
+                                layout: "songs_grid".into(),
+                                items: radio_songs,
+                            },
+                        ));
+                    }
+                }
+            }
+        }
+
+        if let Ok(playlists) = state.db.get_playlists() {
+            if !playlists.is_empty() {
+                let items = playlists.into_iter().map(HomeItem::Playlist).collect();
+                supplements.push((
+                    30,
+                    HomeShelf {
+                        id: "account_playlists".into(),
+                        title: "Your Playlists".into(),
+                        layout: "cards".into(),
+                        items,
+                    },
+                ));
+            }
+        }
+    }
+
+    supplements.sort_by(|a, b| b.0.cmp(&a.0));
+    for (_, s) in supplements {
+        if seen_ids.insert(s.id.clone()) {
+            ordered.push(s);
+        }
+    }
+
+    feed.shelves = ordered;
+    Ok(feed)
+}
+
+#[tauri::command]
+async fn get_play_history(state: State<'_, Arc<AppState>>) -> Result<Vec<SongItem>, String> {
+    state.db.get_recent_songs(50).map_err(err_str)
 }
 
 #[tauri::command]
@@ -744,6 +930,7 @@ pub fn run() {
             login_with_cookies,
             logout,
             get_home_feed,
+            get_play_history,
             search_music,
             sync_library,
             get_liked_songs,
