@@ -3,4 +3,4 @@ pub mod json_helpers;
 pub mod transport;
 
 pub use client::{YouTubeClient, YouTubeService};
-pub use transport::{InnerTubeClient, InnerTubeError, PlayerRequestOptions};
+pub use transport::{InnerTubeClient, PlayerRequestOptions};

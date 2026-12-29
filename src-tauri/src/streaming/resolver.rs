@@ -13,10 +13,6 @@ use crate::streaming::potoken::PoTokenCache;
 
 #[derive(Debug, Error)]
 pub enum StreamError {
-    #[error("Stream unplayable: {0}")]
-    Unplayable(String),
-    #[error("No streams available for this track")]
-    NoStreams,
     #[error("All fallback clients failed: {0}")]
     AllClientsFailed(String),
 }

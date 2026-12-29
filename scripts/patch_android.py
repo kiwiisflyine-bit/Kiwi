@@ -43,8 +43,21 @@ if not main_candidates:
 
 main_kt = main_candidates[0]
 orig = main_kt.read_text(encoding="utf-8")
+print(f"Original {main_kt}:\n{orig}\n---")
 pkg_match = re.search(r"^\s*package\s+([A-Za-z0-9_.]+)", orig, re.MULTILINE)
 pkg = pkg_match.group(1) if pkg_match else "com.personal.kiwi"
+
+# Preserve whatever TauriActivity import (if any) Tauri 2 actually generated.
+# In modern Tauri 2, TauriActivity lives in the app's own package (no import needed),
+# or in a package-specific import line emitted by `tauri android init`.
+extra_tauri_imports = [
+    line.strip()
+    for line in orig.splitlines()
+    if line.strip().startswith("import ") and "TauriActivity" in line
+]
+base_class_match = re.search(r"class\s+MainActivity\s*:\s*([A-Za-z0-9_.]+)\s*\(", orig)
+base_class = base_class_match.group(1) if base_class_match else "TauriActivity"
+extra_imports_block = ("\n" + "\n".join(extra_tauri_imports)) if extra_tauri_imports else ""
 
 kotlin_code = f'''package {pkg}
 
@@ -65,10 +78,9 @@ import android.webkit.WebViewClient
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
-import app.tauri.TauriActivity
-import org.json.JSONObject
+import org.json.JSONObject{extra_imports_block}
 
-class MainActivity : TauriActivity() {{
+class MainActivity : {base_class}() {{
     private var appWebView: WebView? = null
     private val mainHandler = Handler(Looper.getMainLooper())
 

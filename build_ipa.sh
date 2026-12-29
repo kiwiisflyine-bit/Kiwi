@@ -30,11 +30,33 @@ fi
 
 # 2. Pre-build the Rust static library directly so any compiler error prints clearly in CI
 #    (instead of being buried inside Xcode's PhaseScriptExecution log).
-echo "Checking Rust toolchain & installing aarch64-apple-ios target if needed..."
-rustup show active-toolchain || true
-rustup target add aarch64-apple-ios
+echo "=== Rust toolchain diagnostics ==="
+echo "PATH=$PATH"
+echo "CARGO_HOME=$CARGO_HOME RUSTUP_HOME=$RUSTUP_HOME"
+which -a rustup cargo rustc || true
+ACTIVE_TC="$(rustup show active-toolchain | awk '{print $1}')"
+echo "Active toolchain: $ACTIVE_TC"
+RUSTC_BIN="$(rustup which --toolchain "$ACTIVE_TC" rustc)"
+CARGO_BIN="$(rustup which --toolchain "$ACTIVE_TC" cargo)"
+SYSROOT="$("$RUSTC_BIN" --print sysroot)"
+echo "RUSTC_BIN=$RUSTC_BIN"
+echo "CARGO_BIN=$CARGO_BIN"
+echo "SYSROOT=$SYSROOT"
+ls -la "$SYSROOT/lib/rustlib/" || true
+
+if ! ls "$SYSROOT/lib/rustlib/aarch64-apple-ios/lib/libstd-"*.rlib >/dev/null 2>&1; then
+    echo "libstd for aarch64-apple-ios missing in $SYSROOT — reinstalling component..."
+    rustup target remove --toolchain "$ACTIVE_TC" aarch64-apple-ios || true
+    rustup target add --toolchain "$ACTIVE_TC" aarch64-apple-ios
+fi
+echo "iOS target libs:"
+ls -la "$SYSROOT/lib/rustlib/aarch64-apple-ios/lib/" | head -n 10 || true
+
 echo "Compiling Rust staticlib for aarch64-apple-ios (release)..."
-cargo build --manifest-path "$ROOT_DIR/src-tauri/Cargo.toml" --release --target aarch64-apple-ios
+RUSTC="$RUSTC_BIN" "$CARGO_BIN" build \
+    --manifest-path "$ROOT_DIR/src-tauri/Cargo.toml" \
+    --release \
+    --target aarch64-apple-ios
 
 # 3. Locate the generated Xcode project, scheme, and exact Release configuration name
 #    (Tauri's xcodegen project typically uses lowercase 'release' rather than 'Release').
