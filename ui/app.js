@@ -1,6 +1,19 @@
 (function () {
   const { invoke } = window.__TAURI__.core;
 
+  const ICONS = {
+    play: `<svg class="ico" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>`,
+    pause: `<svg class="ico" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="5" width="4" height="14" rx="1.2"/><rect x="14" y="5" width="4" height="14" rx="1.2"/></svg>`,
+    heartOutline: `<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78L12 21.23l8.84-8.84a5.5 5.5 0 0 0 0-7.78z"/></svg>`,
+    heartFilled: `<svg class="ico" viewBox="0 0 24 24" fill="currentColor"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/></svg>`,
+    download: `<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><polyline points="7 10 12 15 17 10"/><path d="M5 20h14"/></svg>`,
+    check: `<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`,
+    spinner: `<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>`,
+    trash: `<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>`,
+    close: `<svg class="ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>`,
+    refresh: `<svg class="ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>`,
+  };
+
   const state = {
     tab: "home",
     searchFilter: "songs",
@@ -10,6 +23,8 @@
     queueIndex: -1,
     currentSong: null,
     currentPlaylistId: null,
+    currentPlaybackInfo: null,
+    excludedClients: [],
     subviewSongs: [],
     loginKind: "primary",
     sessionId: Math.random().toString(36).slice(2, 14),
@@ -19,7 +34,6 @@
 
   const audio = document.getElementById("audio");
 
-  // ---- Utilities ----
   function $(id) {
     return document.getElementById(id);
   }
@@ -28,10 +42,10 @@
   function showToast(msg, isErr = false) {
     const el = $("toast");
     el.textContent = msg;
-    el.style.borderColor = isErr ? "#e25d5d" : "#7cc43e";
+    el.classList.toggle("is-err", !!isErr);
     el.classList.remove("hidden");
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => el.classList.add("hidden"), isErr ? 7500 : 3200);
+    toastTimer = setTimeout(() => el.classList.add("hidden"), isErr ? 7500 : 3000);
   }
 
   function fmtTime(sec) {
@@ -58,6 +72,40 @@
     }[c]));
   }
 
+  function setSeekFill(pct) {
+    const clamped = Math.max(0, Math.min(100, pct || 0));
+    $("fp-seek").style.setProperty("--seek-pct", `${clamped}%`);
+  }
+
+  function markPlayingRows() {
+    const activeId = state.currentSong?.id;
+    document.querySelectorAll(".row[data-song-id]").forEach((row) => {
+      row.classList.toggle("playing", !!activeId && row.dataset.songId === activeId);
+    });
+  }
+
+  function renderHomeSkeleton() {
+    $("home-shelves").innerHTML = [0, 1]
+      .map(
+        () => `
+        <div class="skel-shelf">
+          <div class="skel-line"></div>
+          <div class="shelf-row">
+            <div class="skel-card"></div>
+            <div class="skel-card"></div>
+            <div class="skel-card"></div>
+          </div>
+        </div>`
+      )
+      .join("");
+  }
+
+  function renderListSkeleton(container, count = 5) {
+    container.innerHTML = Array.from({ length: count })
+      .map(() => `<div class="skel-row"></div>`)
+      .join("");
+  }
+
   // ---- Navigation ----
   function switchTab(tab) {
     state.tab = tab;
@@ -75,6 +123,14 @@
     btn.addEventListener("click", () => switchTab(btn.dataset.tab));
   });
 
+  // Close modals when tapping dimmed backdrop
+  ["full-player", "settings-modal", "login-modal"].forEach((id) => {
+    const modal = $(id);
+    modal.addEventListener("click", (e) => {
+      if (e.target === modal) modal.classList.add("hidden");
+    });
+  });
+
   // ---- Sessions & Settings ----
   async function refreshSessionStatus() {
     try {
@@ -82,10 +138,13 @@
       state.sessionStatus = s;
 
       const badge = $("account-badge");
+      const dot = $("account-dot");
       if (s.primary_logged_in) {
         badge.textContent = s.primary_account?.name?.split(" ")[0] || "Account";
+        dot.classList.add("online");
       } else {
         badge.textContent = "Login";
+        dot.classList.remove("online");
       }
 
       const pPill = $("primary-pill");
@@ -105,8 +164,7 @@
 
       const prPill = $("premium-pill");
       if (s.premium_logged_in) {
-        const premLabel = s.premium_account?.is_premium ? "Premium" : "Signed In";
-        prPill.textContent = premLabel;
+        prPill.textContent = s.premium_account?.is_premium ? "Premium" : "Signed In";
         prPill.classList.add("ok");
         $("premium-info").textContent =
           `${s.premium_account?.name || "Stream Account"}` +
@@ -147,7 +205,6 @@
     $("login-modal").classList.remove("hidden");
   }
 
-  // Native Google Sign-In callback invoked by Android's MainActivity WebView dialog.
   window.__kiwiOnNativeLogin = async function (kind, cookieStr) {
     showToast(`Verifying ${kind} account...`);
     try {
@@ -237,14 +294,14 @@
   });
 
   async function refreshPoToken(videoId) {
-    $("pot-status").textContent = "Minting BotGuard PoToken...";
+    $("pot-status").textContent = "Refreshing token...";
     try {
       await window.KiwiPoToken.mintAndStore(invoke, videoId || "dQw4w9WgXcQ", state.sessionId);
       state.potReady = true;
-      $("pot-status").textContent = "PoToken ready (BotGuard verified).";
+      $("pot-status").textContent = "PoToken ready.";
       return true;
     } catch (e) {
-      $("pot-status").textContent = `PoToken fallback active (direct clients): ${e}`;
+      $("pot-status").textContent = `Fallback clients active: ${e}`;
       return false;
     }
   }
@@ -258,17 +315,19 @@
 
   // ---- Home ----
   async function loadHome() {
-    $("home-status").textContent = "Loading recommendations...";
+    if (!$("home-shelves").children.length) {
+      renderHomeSkeleton();
+    }
+    $("home-status").textContent = "";
     try {
       const shelves = await invoke("get_home_feed");
       const wrap = $("home-shelves");
       wrap.innerHTML = "";
       if (!shelves.length) {
-        $("home-status").textContent = "No shelves returned yet. Try logging into Primary or searching.";
+        $("home-status").textContent = "No recommendations yet. Sign in to Primary or search for a song.";
         return;
       }
-      $("home-status").textContent = "";
-      for (const shelf of shelves) {
+      shelves.forEach((shelf) => {
         const div = document.createElement("div");
         div.className = "shelf";
         const h = document.createElement("h3");
@@ -280,8 +339,12 @@
         shelf.items.forEach((song, idx) => {
           const card = document.createElement("button");
           card.className = "shelf-card";
+          card.style.animationDelay = `${Math.min(idx, 8) * 35}ms`;
           card.innerHTML = `
-            <img src="${esc(song.thumbnail_url || "")}" alt="" loading="lazy" />
+            <div class="shelf-art-wrap">
+              <img src="${esc(song.thumbnail_url || "")}" alt="" loading="lazy" />
+              <span class="shelf-play-badge">${ICONS.play}</span>
+            </div>
             <div class="song-title">${esc(song.title)}</div>
             <div class="song-sub">${esc(song.artist)}</div>
           `;
@@ -290,15 +353,18 @@
         });
         div.appendChild(row);
         wrap.appendChild(div);
-      }
+      });
     } catch (e) {
+      $("home-shelves").innerHTML = "";
       $("home-status").textContent = `Home error: ${e}`;
     }
   }
 
   // ---- Library & Sync ----
   async function runSync() {
-    showToast("Syncing library from Primary account...");
+    const syncBtn = $("btn-sync");
+    syncBtn.classList.add("spinning", "is-syncing");
+    showToast("Syncing library...");
     try {
       const res = await invoke("sync_library");
       if (res.errors && res.errors.length) {
@@ -309,6 +375,8 @@
       await refreshLibrary();
     } catch (e) {
       showToast(`Sync failed: ${e}`, true);
+    } finally {
+      syncBtn.classList.remove("spinning", "is-syncing");
     }
   }
 
@@ -320,25 +388,26 @@
       invoke("list_downloads"),
       invoke("get_playlists"),
     ]);
-    $("liked-count-sub").textContent = `${liked.length} songs`;
+    $("liked-count-sub").textContent = `${liked.length} ${liked.length === 1 ? "song" : "songs"}`;
     $("downloads-count-sub").textContent = dls.length ? `${dls.length} offline` : "Offline";
 
     const list = $("library-playlists");
     list.innerHTML = "";
     if (!playlists.length) {
-      list.innerHTML = `<div class="muted-note">No playlists yet. Login Primary and tap ↻ to sync.</div>`;
+      list.innerHTML = `<div class="status-note">No playlists yet. Login Primary and tap Sync.</div>`;
       return;
     }
-    for (const p of playlists) {
+    playlists.forEach((p, idx) => {
       const row = document.createElement("div");
       row.className = "row";
+      row.style.animationDelay = `${Math.min(idx, 10) * 28}ms`;
       row.innerHTML = `
         <img src="${esc(p.thumbnail_url || "")}" alt="" />
         <div class="row-meta">
           <div class="song-title">${esc(p.name)}</div>
           <div class="song-sub">${p.song_count ? `${p.song_count} songs` : esc(p.subtitle || "Playlist")}</div>
         </div>
-        <button class="danger-btn" title="Delete">✕</button>
+        <button class="danger-btn" title="Delete" aria-label="Delete playlist">${ICONS.close}</button>
       `;
       row.querySelector(".row-meta").addEventListener("click", () => openPlaylist(p));
       row.querySelector("img").addEventListener("click", () => openPlaylist(p));
@@ -354,18 +423,21 @@
         }
       });
       list.appendChild(row);
-    }
+    });
   }
 
   function renderSongList(container, songs, opts = {}) {
     container.innerHTML = "";
     if (!songs.length) {
-      container.innerHTML = `<div class="muted-note">No songs found.</div>`;
+      container.innerHTML = `<div class="status-note">No songs found.</div>`;
       return;
     }
+    const activeId = state.currentSong?.id;
     songs.forEach((song, idx) => {
       const row = document.createElement("div");
-      row.className = "row";
+      row.className = "row" + (activeId && song.id === activeId ? " playing" : "");
+      row.dataset.songId = song.id;
+      row.style.animationDelay = `${Math.min(idx, 12) * 22}ms`;
       row.innerHTML = `
         <img src="${esc(song.thumbnail_url || "")}" alt="" loading="lazy" />
         <div class="row-meta">
@@ -373,10 +445,10 @@
           <div class="song-sub">${esc(song.artist)}${song.duration_text ? ` • ${esc(song.duration_text)}` : ""}${opts.extraSub ? ` • ${esc(opts.extraSub(song))}` : ""}</div>
         </div>
         <div class="row-actions">
-          <button class="icon-btn like-btn ${song.is_liked ? "liked" : ""}" title="Like">${song.is_liked ? "♥" : "♡"}</button>
+          <button class="icon-btn like-btn ${song.is_liked ? "liked" : ""}" title="Like" aria-label="Like">${song.is_liked ? ICONS.heartFilled : ICONS.heartOutline}</button>
           ${opts.isDownloads
-            ? `<button class="icon-btn del-btn" title="Remove">🗑</button>`
-            : `<button class="icon-btn dl-btn" title="Download">${song.is_downloaded ? "✓" : "↓"}</button>`
+            ? `<button class="icon-btn del-btn" title="Remove" aria-label="Remove download">${ICONS.trash}</button>`
+            : `<button class="icon-btn dl-btn ${song.is_downloaded ? "dl-done" : ""}" title="Download" aria-label="Download">${song.is_downloaded ? ICONS.check : ICONS.download}</button>`
           }
         </div>
       `;
@@ -384,12 +456,17 @@
       row.querySelector("img").addEventListener("click", () => playFromList(songs, idx));
       row.querySelector(".like-btn").addEventListener("click", async (ev) => {
         ev.stopPropagation();
+        const btn = ev.currentTarget;
         const next = !song.is_liked;
         try {
           await invoke("toggle_like", { song, like: next });
           song.is_liked = next;
-          ev.currentTarget.textContent = next ? "♥" : "♡";
-          ev.currentTarget.classList.toggle("liked", next);
+          btn.innerHTML = next ? ICONS.heartFilled : ICONS.heartOutline;
+          btn.classList.toggle("liked", next);
+          if (state.currentSong?.id === song.id) {
+            state.currentSong.is_liked = next;
+            updateLikeIcons(next);
+          }
           showToast(next ? "Added to Liked Songs" : "Removed from Liked Songs");
         } catch (e) {
           showToast(`Like error: ${e}`, true);
@@ -406,13 +483,18 @@
         row.querySelector(".dl-btn").addEventListener("click", async (ev) => {
           ev.stopPropagation();
           const btn = ev.currentTarget;
-          btn.textContent = "…";
+          if (btn.classList.contains("spinning")) return;
+          btn.classList.add("spinning");
+          btn.innerHTML = ICONS.spinner;
           try {
             await triggerDownload(song);
             song.is_downloaded = true;
-            btn.textContent = "✓";
+            btn.classList.remove("spinning");
+            btn.classList.add("dl-done");
+            btn.innerHTML = ICONS.check;
           } catch (e) {
-            btn.textContent = "↓";
+            btn.classList.remove("spinning");
+            btn.innerHTML = ICONS.download;
             showToast(`Download failed: ${e}`, true);
           }
         });
@@ -422,16 +504,21 @@
   }
 
   $("open-liked").addEventListener("click", async () => {
+    $("subview-title").textContent = "Liked Songs";
+    $("subview-actions").innerHTML = "";
+    renderListSkeleton($("subview-list"), 5);
+    $("library-detail").classList.remove("hidden");
     const songs = await invoke("get_liked_songs");
     state.subviewSongs = songs;
     state.currentPlaylistId = null;
-    $("subview-title").textContent = "Liked Songs";
-    $("subview-actions").innerHTML = "";
     renderSongList($("subview-list"), songs);
-    $("library-detail").classList.remove("hidden");
   });
 
   async function openDownloads() {
+    $("subview-title").textContent = "Downloads";
+    $("subview-actions").innerHTML = "";
+    renderListSkeleton($("subview-list"), 4);
+    $("library-detail").classList.remove("hidden");
     const dls = await invoke("list_downloads");
     const songs = dls.map((d) => ({
       id: d.video_id,
@@ -447,22 +534,19 @@
     }));
     state.subviewSongs = songs;
     state.currentPlaylistId = null;
-    $("subview-title").textContent = "Downloads";
-    $("subview-actions").innerHTML = "";
     renderSongList($("subview-list"), songs, {
       isDownloads: true,
       extraSub: (s) => fmtBytes(s._size),
     });
-    $("library-detail").classList.remove("hidden");
   }
   $("open-downloads").addEventListener("click", openDownloads);
 
   async function openPlaylist(p, force = false) {
     state.currentPlaylistId = p.id;
     $("subview-title").textContent = p.name;
-    $("subview-actions").innerHTML = `<button class="secondary-btn" id="btn-pl-refresh">↻ Refresh</button>`;
+    $("subview-actions").innerHTML = `<button class="secondary-btn" id="btn-pl-refresh">${ICONS.refresh}<span>Refresh</span></button>`;
     $("btn-pl-refresh").addEventListener("click", () => openPlaylist(p, true));
-    $("subview-list").innerHTML = `<div class="muted-note">Loading playlist...</div>`;
+    renderListSkeleton($("subview-list"), 6);
     $("library-detail").classList.remove("hidden");
     try {
       const songs = await invoke("get_playlist_songs", {
@@ -520,7 +604,7 @@
     if (!loadMore) {
       state.searchQuery = q;
       state.searchContinuation = null;
-      $("search-results").innerHTML = `<div class="muted-note">Searching...</div>`;
+      renderListSkeleton($("search-results"), 6);
     }
     try {
       const page = await invoke("search_music", {
@@ -541,9 +625,10 @@
         container.appendChild(songWrap);
       }
       if (page.playlists && page.playlists.length) {
-        for (const p of page.playlists) {
+        page.playlists.forEach((p, idx) => {
           const row = document.createElement("div");
           row.className = "row";
+          row.style.animationDelay = `${Math.min(idx, 10) * 24}ms`;
           row.innerHTML = `
             <img src="${esc(p.thumbnail_url || "")}" alt="" />
             <div class="row-meta">
@@ -556,10 +641,10 @@
             openPlaylist(p, true);
           });
           container.appendChild(row);
-        }
+        });
       }
       if (!loadMore && (!page.songs || !page.songs.length) && (!page.playlists || !page.playlists.length)) {
-        container.innerHTML = `<div class="muted-note">No results found.</div>`;
+        container.innerHTML = `<div class="status-note">No results found.</div>`;
       }
     } catch (e) {
       $("search-results").innerHTML = `<div class="error-note">${esc(String(e))}</div>`;
@@ -567,6 +652,13 @@
   }
 
   // ---- Playback & Downloads ----
+  function updatePlayerArtwork(url) {
+    const src = url || "";
+    $("mini-art").src = src;
+    $("fp-art").src = src;
+    $("fp-backdrop").style.backgroundImage = src ? `url("${src.replace(/"/g, "%22")}")` : "none";
+  }
+
   async function playFromList(list, index) {
     state.queue = list.slice();
     state.queueIndex = index;
@@ -581,14 +673,17 @@
     }
     $("mini-player").classList.remove("hidden");
     $("mini-title").textContent = song.title;
-    $("mini-artist").textContent = excludedClients.length ? "Retrying stream..." : "Resolving stream...";
-    $("mini-art").src = song.thumbnail_url || "";
+    $("mini-artist").textContent = excludedClients.length ? "Retrying stream..." : "Loading...";
     $("fp-title").textContent = song.title;
     $("fp-artist").textContent = song.artist;
-    $("fp-art").src = song.thumbnail_url || "";
+    updatePlayerArtwork(song.thumbnail_url);
     updateLikeIcons(song.is_liked);
+    const dlBtn = $("btn-player-download");
+    dlBtn.classList.remove("spinning");
+    dlBtn.classList.toggle("dl-done", !!song.is_downloaded);
+    dlBtn.innerHTML = song.is_downloaded ? ICONS.check : ICONS.download;
+    markPlayingRows();
 
-    // Mint a PoToken opportunistically in background if not offline.
     if (!song.is_downloaded && !state.potReady) {
       refreshPoToken(song.id).catch(() => {});
     }
@@ -607,9 +702,9 @@
       await audio.play().catch((err) => {
         showToast(`Audio play error: ${err?.message || err}`, true);
       });
-      $("mini-artist").textContent = `${info.artist} • ${info.client_name}`;
+      $("mini-artist").textContent = info.is_offline ? `${info.artist} • Offline` : info.artist;
       $("player-source-badge").textContent =
-        info.is_offline ? "OFFLINE" : `${info.client_name} ${Math.round((info.bitrate || 0) / 1000)}k`;
+        info.is_offline ? "OFFLINE" : `${info.client_name} ${Math.round((info.bitrate || 0) / 1000)}K`;
       updatePlayButtons();
     } catch (e) {
       $("mini-artist").textContent = "Playback failed";
@@ -626,7 +721,6 @@
     } catch (_) {}
     const info = state.currentPlaybackInfo;
 
-    // Auto-failover across YouTube clients if the proxy hit 403/502 (up to 6 retries).
     if (
       state.currentSong &&
       info &&
@@ -655,15 +749,18 @@
   }
 
   function updatePlayButtons() {
-    const icon = audio.paused ? "▶" : "❚❚";
-    $("btn-mini-play").textContent = icon;
-    $("btn-fp-play").textContent = icon;
+    const paused = audio.paused;
+    const icon = paused ? ICONS.play : ICONS.pause;
+    $("btn-mini-play").innerHTML = icon;
+    $("btn-fp-play").innerHTML = icon;
+    $("fp-art").classList.toggle("paused", paused);
   }
 
   function updateLikeIcons(liked) {
-    $("btn-mini-like").textContent = liked ? "♥" : "♡";
+    const icon = liked ? ICONS.heartFilled : ICONS.heartOutline;
+    $("btn-mini-like").innerHTML = icon;
     $("btn-mini-like").classList.toggle("liked", !!liked);
-    $("btn-fp-like").textContent = liked ? "♥" : "♡";
+    $("btn-fp-like").innerHTML = icon;
     $("btn-fp-like").classList.toggle("liked", !!liked);
   }
 
@@ -700,7 +797,7 @@
       await invoke("toggle_like", { song: state.currentSong, like: next });
       state.currentSong.is_liked = next;
       updateLikeIcons(next);
-      showToast(next ? "Liked" : "Unliked");
+      showToast(next ? "Added to Liked Songs" : "Removed from Liked Songs");
     } catch (e) {
       showToast(`Like failed: ${e}`, true);
     }
@@ -713,10 +810,19 @@
 
   $("btn-player-download").addEventListener("click", async () => {
     if (!state.currentSong) return;
+    const btn = $("btn-player-download");
+    if (btn.classList.contains("spinning")) return;
+    btn.classList.add("spinning");
+    btn.innerHTML = ICONS.spinner;
     try {
       await triggerDownload(state.currentSong);
       state.currentSong.is_downloaded = true;
+      btn.classList.remove("spinning");
+      btn.classList.add("dl-done");
+      btn.innerHTML = ICONS.check;
     } catch (e) {
+      btn.classList.remove("spinning");
+      btn.innerHTML = ICONS.download;
       showToast(`Download failed: ${e}`, true);
     }
   });
@@ -745,12 +851,15 @@
     const pct = dur ? (cur / dur) * 100 : 0;
     $("mini-progress-bar").style.width = `${pct}%`;
     $("fp-seek").value = pct;
+    setSeekFill(pct);
     $("fp-cur").textContent = fmtTime(cur);
     $("fp-dur").textContent = fmtTime(dur);
   });
   $("fp-seek").addEventListener("input", () => {
+    const pct = Number($("fp-seek").value);
+    setSeekFill(pct);
     if (audio.duration) {
-      audio.currentTime = (Number($("fp-seek").value) / 100) * audio.duration;
+      audio.currentTime = (pct / 100) * audio.duration;
     }
   });
 
