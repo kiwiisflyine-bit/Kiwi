@@ -31,7 +31,7 @@
     "android": {
       "minSdkVersion": 24
     },
-    "ios": {
+    "iOS": {
       "minimumSystemVersion": "15.0"
     }
   }
