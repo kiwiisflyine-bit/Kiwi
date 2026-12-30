@@ -216,6 +216,7 @@
     <!-- Full-bleed top-half thumbnail behind the rounded details sheet -->
     <div class="fp-stage" id="fp-stage">
       <img id="fp-art" class="fp-art" src="" alt="" />
+      <div class="fp-stage-dim" id="fp-stage-dim" aria-hidden="true"></div>
       <div class="fp-stage-scrim" aria-hidden="true"></div>
       <div class="fp-stage-top">
         <button id="btn-fp-collapse" class="icon-btn fp-top-btn" aria-label="Minimize player">
@@ -297,17 +298,55 @@
             </div>
           </div>
 
-          <!-- Half-mode ONLY: Waveform Seekbar + Single Transport Row (Shuffle | Prev | Play | Next | Download) -->
-          <div id="fp-half-controls" class="fp-half-controls">
-            <div class="fp-scrubber">
-              <div id="fp-waveform" class="fp-waveform" role="slider" aria-label="Seek waveform" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" tabindex="0"></div>
-              <div class="fp-times">
-                <span id="fp-cur">0:00</span>
-                <span id="fp-dur">0:00</span>
+          <!-- Shared control slot: Half waveform+transport and Full 5-icon dock crossfade smoothly without layout shift -->
+          <div class="fp-mode-slot" id="fp-mode-slot">
+            <!-- Half-mode: Waveform Seekbar + Single Transport Row (Shuffle | Prev | Play | Next | Download) -->
+            <div id="fp-half-controls" class="fp-half-controls">
+              <div class="fp-scrubber">
+                <div id="fp-waveform" class="fp-waveform" role="slider" aria-label="Seek waveform" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" tabindex="0"></div>
+                <div class="fp-times">
+                  <span id="fp-cur">0:00</span>
+                  <span id="fp-dur">0:00</span>
+                </div>
+              </div>
+              <div class="fp-controls">
+                <button type="button" id="btn-fp-shuffle-half" class="fp-dock-btn fp-side-ctrl" title="Shuffle" aria-label="Toggle shuffle">
+                  <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <polyline points="16 3 21 3 21 8" />
+                    <line x1="4" y1="20" x2="21" y2="3" />
+                    <polyline points="21 16 21 21 16 21" />
+                    <line x1="15" y1="15" x2="21" y2="21" />
+                    <line x1="4" y1="4" x2="9" y2="9" />
+                  </svg>
+                </button>
+                <button type="button" id="btn-fp-prev" class="fp-ctrl-btn" aria-label="Previous">
+                  <svg class="ico" viewBox="0 0 24 24" fill="currentColor">
+                    <path d="M6 6h2v12H6zm3.5 6 8.5 6V6z" />
+                  </svg>
+                </button>
+                <button type="button" id="btn-fp-play" class="fp-play-circle" aria-label="Play or Pause">
+                  <svg class="ico" viewBox="0 0 24 24" fill="currentColor">
+                    <path d="M8 5v14l11-7z" />
+                  </svg>
+                </button>
+                <button type="button" id="btn-fp-next" class="fp-ctrl-btn" aria-label="Next">
+                  <svg class="ico" viewBox="0 0 24 24" fill="currentColor">
+                    <path d="M16 6h2v12h-2zM6 18l8.5-6L6 6z" />
+                  </svg>
+                </button>
+                <button type="button" id="btn-player-download-half" class="fp-dock-btn fp-side-ctrl" title="Download" aria-label="Download Track">
+                  <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M12 3v12" />
+                    <polyline points="7 10 12 15 17 10" />
+                    <path d="M5 20h14" />
+                  </svg>
+                </button>
               </div>
             </div>
-            <div class="fp-controls">
-              <button type="button" id="btn-fp-shuffle-half" class="fp-dock-btn fp-side-ctrl" title="Shuffle" aria-label="Toggle shuffle">
+
+            <!-- Full-mode: Borderless 5-icon Dock -->
+            <div id="fp-action-row" class="fp-action-row">
+              <button type="button" id="btn-fp-shuffle" class="fp-dock-btn" title="Shuffle" aria-label="Toggle shuffle">
                 <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                   <polyline points="16 3 21 3 21 8" />
                   <line x1="4" y1="20" x2="21" y2="3" />
@@ -316,22 +355,28 @@
                   <line x1="4" y1="4" x2="9" y2="9" />
                 </svg>
               </button>
-              <button type="button" id="btn-fp-prev" class="fp-ctrl-btn" aria-label="Previous">
-                <svg class="ico" viewBox="0 0 24 24" fill="currentColor">
-                  <path d="M6 6h2v12H6zm3.5 6 8.5 6V6z" />
+              <button type="button" id="btn-fp-repeat" class="fp-dock-btn" title="Repeat" aria-label="Cycle repeat">
+                <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <polyline points="17 1 21 5 17 9" />
+                  <path d="M3 11V9a4 4 0 0 1 4-4h14" />
+                  <polyline points="7 23 3 19 7 15" />
+                  <path d="M21 13v2a4 4 0 0 1-4 4H3" />
                 </svg>
               </button>
-              <button type="button" id="btn-fp-play" class="fp-play-circle" aria-label="Play or Pause">
-                <svg class="ico" viewBox="0 0 24 24" fill="currentColor">
-                  <path d="M8 5v14l11-7z" />
+              <button type="button" id="btn-fp-mint" class="fp-dock-btn" title="Refresh Stream Token" aria-label="Refresh stream token">
+                <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M5 17a9 9 0 1 1 14 0" />
+                  <path d="M8.5 14a5 5 0 1 1 7 0" />
+                  <polygon points="12 13 7 20 17 20" fill="currentColor" stroke="none" />
                 </svg>
               </button>
-              <button type="button" id="btn-fp-next" class="fp-ctrl-btn" aria-label="Next">
-                <svg class="ico" viewBox="0 0 24 24" fill="currentColor">
-                  <path d="M16 6h2v12h-2zM6 18l8.5-6L6 6z" />
+              <button type="button" id="btn-close-player" class="fp-dock-btn" title="Close" aria-label="Close Player">
+                <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round">
+                  <line x1="18" y1="6" x2="6" y2="18" />
+                  <line x1="6" y1="6" x2="18" y2="18" />
                 </svg>
               </button>
-              <button type="button" id="btn-player-download-half" class="fp-dock-btn fp-side-ctrl" title="Download" aria-label="Download Track">
+              <button type="button" id="btn-player-download" class="fp-dock-btn" title="Download" aria-label="Download Track">
                 <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
                   <path d="M12 3v12" />
                   <polyline points="7 10 12 15 17 10" />
@@ -339,47 +384,6 @@
                 </svg>
               </button>
             </div>
-          </div>
-
-          <!-- Full-mode ONLY: Borderless 5-icon Dock -->
-          <div class="fp-action-row">
-            <button type="button" id="btn-fp-shuffle" class="fp-dock-btn" title="Shuffle" aria-label="Toggle shuffle">
-              <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <polyline points="16 3 21 3 21 8" />
-                <line x1="4" y1="20" x2="21" y2="3" />
-                <polyline points="21 16 21 21 16 21" />
-                <line x1="15" y1="15" x2="21" y2="21" />
-                <line x1="4" y1="4" x2="9" y2="9" />
-              </svg>
-            </button>
-            <button type="button" id="btn-fp-repeat" class="fp-dock-btn" title="Repeat" aria-label="Cycle repeat">
-              <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <polyline points="17 1 21 5 17 9" />
-                <path d="M3 11V9a4 4 0 0 1 4-4h14" />
-                <polyline points="7 23 3 19 7 15" />
-                <path d="M21 13v2a4 4 0 0 1-4 4H3" />
-              </svg>
-            </button>
-            <button type="button" id="btn-fp-mint" class="fp-dock-btn" title="Refresh Stream Token" aria-label="Refresh stream token">
-              <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M5 17a9 9 0 1 1 14 0" />
-                <path d="M8.5 14a5 5 0 1 1 7 0" />
-                <polygon points="12 13 7 20 17 20" fill="currentColor" stroke="none" />
-              </svg>
-            </button>
-            <button type="button" id="btn-close-player" class="fp-dock-btn" title="Close" aria-label="Close Player">
-              <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round">
-                <line x1="18" y1="6" x2="6" y2="18" />
-                <line x1="6" y1="6" x2="18" y2="18" />
-              </svg>
-            </button>
-            <button type="button" id="btn-player-download" class="fp-dock-btn" title="Download" aria-label="Download Track">
-              <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M12 3v12" />
-                <polyline points="7 10 12 15 17 10" />
-                <path d="M5 20h14" />
-              </svg>
-            </button>
           </div>
 
           <!-- Queue + Recommended Albums (always in flow so dragging UP reveals them live under your finger!) -->

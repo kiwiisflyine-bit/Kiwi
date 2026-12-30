@@ -1059,7 +1059,7 @@
 
   async function openAlbum(album) {
     if (!album || !album.id) return;
-    $("full-player").classList.add("hidden");
+    closeFullPlayer({ immediate: true });
     state.currentPlaylistId = `__album__:${album.id}`;
     $("subview-title").textContent = album.title || "Album";
     $("subview-actions").innerHTML = "";
@@ -1098,7 +1098,7 @@
 
   function openQueueView() {
     resetSubviewHero();
-    $("full-player").classList.add("hidden");
+    closeFullPlayer({ immediate: true });
     state.currentPlaylistId = "__queue__";
     $("subview-title").textContent = "Queue";
     $("subview-actions").innerHTML = "";
@@ -1339,49 +1339,249 @@
     }
   }
 
+  function clamp(v, min, max) {
+    return v < min ? min : (v > max ? max : v);
+  }
+
+  function smoothstep(edge0, edge1, x) {
+    const t = clamp((x - edge0) / (edge1 - edge0), 0, 1);
+    return t * t * (3 - 2 * t);
+  }
+
   function computeHalfOffsetY() {
     const sheet = $("fp-sheet");
     const sheetH = sheet.getBoundingClientRect().height || Math.round(window.innerHeight - 48);
     const dragH = sheet.querySelector(".fp-drag-zone")?.offsetHeight || 28;
     const headH = sheet.querySelector(".fp-full-header")?.offsetHeight || 38;
-    const metaH = sheet.querySelector(".fp-meta")?.offsetHeight || 56;
+    const metaH = sheet.querySelector(".fp-meta")?.offsetHeight || 62;
     const lyricsH = sheet.querySelector("#fp-lyrics")?.offsetHeight || 48;
-    const slotH = sheet.querySelector(".fp-half-controls")?.offsetHeight || 150;
+    const halfCtrlsH = $("fp-half-controls")?.offsetHeight || 152;
     const safeB = parseInt(getComputedStyle(document.documentElement).getPropertyValue("--safe-bottom") || "0", 10) || 0;
-    const visibleH = Math.min(Math.round(window.innerHeight * 0.62), Math.max(320, dragH + headH + metaH + lyricsH + slotH + 64 + safeB));
+    const visibleH = Math.min(Math.round(window.innerHeight * 0.62), Math.max(336, dragH + headH + metaH + lyricsH + halfCtrlsH + 62 + safeB));
     return Math.max(0, Math.round(sheetH - visibleH));
   }
 
-  function setPlayerSnap(snap) {
-    const overlay = $("full-player");
+  function computeDismissOffsetY() {
     const sheet = $("fp-sheet");
-    const scroller = $("fp-scroll-area");
-    state.playerSnap = snap === "full" ? "full" : "half";
-    sheet.style.transform = "";
-    sheet.style.removeProperty("--drag-p");
-    overlay.dataset.snap = state.playerSnap;
-    if (state.playerSnap === "half") {
-      if (scroller) scroller.scrollTop = 0;
-      const y = computeHalfOffsetY();
-      sheet.style.setProperty("--fp-sheet-y", `${y}px`);
-    } else {
-      sheet.style.setProperty("--fp-sheet-y", "0px");
-      updateSlidingLyrics(wfState.progressPct || 0);
+    const sheetH = sheet.getBoundingClientRect().height || Math.round(window.innerHeight - 48);
+    return Math.ceil(sheetH + 28);
+  }
+
+  const fpMotion = {
+    offsetY: 0,
+    maxOffset: 320,
+    dismissOffset: 760,
+    tweenId: 0,
+    els: null,
+  };
+
+  function getFpEls() {
+    if (!fpMotion.els) {
+      fpMotion.els = {
+        overlay: $("full-player"),
+        sheet: $("fp-sheet"),
+        scroller: $("fp-scroll-area"),
+        art: $("fp-art"),
+        stageDim: $("fp-stage-dim"),
+        topMore: $("btn-fp-more"),
+        fullHeaderBtns: document.querySelector(".fp-full-only-actions"),
+        halfTitleBtns: document.querySelector(".fp-half-only-btns"),
+        halfControls: $("fp-half-controls"),
+        fullDock: $("fp-action-row"),
+        expanded: $("fp-expanded-body"),
+      };
+    }
+    return fpMotion.els;
+  }
+
+  function cancelPlayerTween() {
+    if (fpMotion.tweenId) {
+      cancelAnimationFrame(fpMotion.tweenId);
+      fpMotion.tweenId = 0;
     }
   }
 
+  // Single GPU-only frame writer: interpolates sheet, overlay fade, artwork, and every inner control smoothly from progress p (0=half, 1=full).
+  function applyPlayerOffset(offsetY) {
+    const els = getFpEls();
+    fpMotion.offsetY = offsetY;
+    const maxOff = Math.max(1, fpMotion.maxOffset);
+    const dismissOff = Math.max(maxOff + 1, fpMotion.dismissOffset);
+
+    const p = clamp(1 - offsetY / maxOff, 0, 1);
+    const dismissP = offsetY > maxOff ? clamp((offsetY - maxOff) / (dismissOff - maxOff), 0, 1) : 0;
+
+    els.sheet.style.transform = `translate3d(0, ${offsetY.toFixed(1)}px, 0)`;
+    els.overlay.style.opacity = (1 - dismissP * 0.94).toFixed(3);
+
+    // Subtle GPU scale & black dim overlay on artwork (no animated CSS filter)
+    if (els.art) {
+      const pausedExtra = els.art.classList.contains("paused") ? 0.02 : 0;
+      const artScale = 1 + pausedExtra + p * 0.04;
+      els.art.style.transform = `translate3d(0, ${(-p * 18).toFixed(1)}px, 0) scale(${artScale.toFixed(3)})`;
+    }
+    if (els.stageDim) {
+      els.stageDim.style.opacity = (p * 0.24).toFixed(3);
+    }
+
+    // Half-mode elements fade smoothly OUT across the first half of the slide (0.04 -> 0.50)
+    const halfAlpha = 1 - smoothstep(0.04, 0.5, p);
+    const halfSlide = smoothstep(0, 0.55, p);
+    if (els.topMore) {
+      els.topMore.style.opacity = halfAlpha.toFixed(3);
+      els.topMore.style.transform = `scale(${(1 - halfSlide * 0.14).toFixed(3)})`;
+    }
+    if (els.halfTitleBtns) {
+      els.halfTitleBtns.style.opacity = halfAlpha.toFixed(3);
+      els.halfTitleBtns.style.transform = `translate3d(0, calc(-50% - ${(halfSlide * 8).toFixed(1)}px), 0) scale(${(1 - halfSlide * 0.1).toFixed(3)})`;
+    }
+    if (els.halfControls) {
+      els.halfControls.style.opacity = halfAlpha.toFixed(3);
+      els.halfControls.style.transform = `translate3d(0, ${(halfSlide * 26).toFixed(1)}px, 0) scale(${(1 - halfSlide * 0.04).toFixed(3)})`;
+    }
+
+    // Full-mode header actions & 5-icon dock fade smoothly IN past halfway (0.44 -> 0.92)
+    const fullAlpha = smoothstep(0.44, 0.92, p);
+    const fullLift = 1 - fullAlpha;
+    if (els.fullHeaderBtns) {
+      els.fullHeaderBtns.style.opacity = fullAlpha.toFixed(3);
+      els.fullHeaderBtns.style.transform = `translate3d(0, ${(fullLift * 10).toFixed(1)}px, 0) scale(${(0.9 + fullAlpha * 0.1).toFixed(3)})`;
+    }
+    if (els.fullDock) {
+      els.fullDock.style.opacity = fullAlpha.toFixed(3);
+      els.fullDock.style.transform = `translate3d(0, ${(fullLift * 14).toFixed(1)}px, 0)`;
+    }
+
+    // Queue & Recommended Albums glide softly upward right under your finger (0.28 -> 0.96)
+    const expAlpha = smoothstep(0.28, 0.96, p);
+    const expY = (1 - smoothstep(0.18, 1, p)) * 88;
+    if (els.expanded) {
+      els.expanded.style.opacity = expAlpha.toFixed(3);
+      els.expanded.style.transform = `translate3d(0, ${expY.toFixed(1)}px, 0)`;
+    }
+  }
+
+  function animatePlayerTo(targetOffset, durationMs, onDone) {
+    const els = getFpEls();
+    cancelPlayerTween();
+    const fromOffset = fpMotion.offsetY;
+    const dist = targetOffset - fromOffset;
+    if (Math.abs(dist) < 0.75) {
+      applyPlayerOffset(targetOffset);
+      els.overlay.classList.remove("is-animating");
+      if (onDone) onDone();
+      return;
+    }
+
+    els.overlay.classList.add("is-animating");
+    const dur = Math.max(200, Math.min(480, durationMs));
+    const startTime = performance.now();
+
+    const tick = (now) => {
+      const t = clamp((now - startTime) / dur, 0, 1);
+      // Soft exponential ease-out matching native iOS sheet deceleration
+      const eased = 1 - Math.pow(1 - t, 3.6);
+      applyPlayerOffset(fromOffset + dist * eased);
+      if (t < 1) {
+        fpMotion.tweenId = requestAnimationFrame(tick);
+      } else {
+        fpMotion.tweenId = 0;
+        applyPlayerOffset(targetOffset);
+        els.overlay.classList.remove("is-animating");
+        if (onDone) onDone();
+      }
+    };
+    fpMotion.tweenId = requestAnimationFrame(tick);
+  }
+
+  function setPlayerSnap(snap, opts = {}) {
+    const els = getFpEls();
+    const next = snap === "full" ? "full" : "half";
+    fpMotion.maxOffset = computeHalfOffsetY();
+    fpMotion.dismissOffset = computeDismissOffsetY();
+    state.playerSnap = next;
+
+    const target = next === "full" ? 0 : fpMotion.maxOffset;
+    if (next === "half" && els.scroller) {
+      els.scroller.scrollTop = 0;
+    }
+
+    if (opts.immediate) {
+      cancelPlayerTween();
+      els.overlay.classList.remove("is-animating", "is-dragging");
+      els.overlay.dataset.snap = next;
+      applyPlayerOffset(target);
+      if (next === "full") updateSlidingLyrics(wfState.progressPct || 0);
+      return;
+    }
+
+    els.overlay.dataset.snap = next;
+    const distRatio = clamp(Math.abs(target - fpMotion.offsetY) / Math.max(1, fpMotion.maxOffset), 0.35, 1);
+    const speedBoost = opts.velocity ? clamp(Math.abs(opts.velocity) * 90, 0, 110) : 0;
+    const dur = Math.round(410 * Math.pow(distRatio, 0.55) - speedBoost * 0.45);
+    animatePlayerTo(target, opts.duration || dur, () => {
+      if (next === "full") updateSlidingLyrics(wfState.progressPct || 0);
+    });
+  }
+
+  function openFullPlayer() {
+    const els = getFpEls();
+    renderFpQueue();
+    cancelPlayerTween();
+    els.overlay.classList.remove("closing", "is-dragging");
+    els.overlay.dataset.snap = "half";
+    state.playerSnap = "half";
+    if (els.scroller) els.scroller.scrollTop = 0;
+    fpMotion.maxOffset = computeHalfOffsetY();
+    fpMotion.dismissOffset = computeDismissOffsetY();
+    applyPlayerOffset(fpMotion.dismissOffset);
+    els.overlay.classList.remove("hidden");
+    requestAnimationFrame(() => {
+      animatePlayerTo(fpMotion.maxOffset, 390);
+    });
+  }
+
+  function closeFullPlayer(opts = {}) {
+    const els = getFpEls();
+    cancelPlayerTween();
+    state.playerSnap = "half";
+    els.overlay.classList.remove("is-dragging");
+    if (els.scroller) els.scroller.scrollTop = 0;
+
+    if (opts.immediate || els.overlay.classList.contains("hidden")) {
+      els.overlay.classList.remove("is-animating", "closing");
+      els.overlay.dataset.snap = "half";
+      els.overlay.classList.add("hidden");
+      fpMotion.maxOffset = computeHalfOffsetY();
+      fpMotion.dismissOffset = computeDismissOffsetY();
+      applyPlayerOffset(fpMotion.dismissOffset);
+      return;
+    }
+
+    fpMotion.maxOffset = computeHalfOffsetY();
+    fpMotion.dismissOffset = computeDismissOffsetY();
+    els.overlay.classList.add("closing");
+    els.overlay.dataset.snap = "half";
+    const remaining = clamp((fpMotion.dismissOffset - fpMotion.offsetY) / Math.max(1, fpMotion.dismissOffset), 0.3, 1);
+    const speedBoost = opts.velocity ? clamp(Math.abs(opts.velocity) * 70, 0, 90) : 0;
+    const dur = Math.round(350 * Math.pow(remaining, 0.55) - speedBoost * 0.4);
+    animatePlayerTo(fpMotion.dismissOffset, opts.duration || dur, () => {
+      els.overlay.classList.remove("closing");
+      els.overlay.classList.add("hidden");
+    });
+  }
+
   function setupPlayerDrag() {
-    const overlay = $("full-player");
-    const sheet = $("fp-sheet");
-    const scroller = $("fp-scroll-area");
+    const els = getFpEls();
+    const { overlay, sheet, scroller } = els;
     let startY = 0;
     let startOffset = 0;
-    let maxOffset = 320;
     let latestOffset = 0;
     let rafId = 0;
     let dragging = false;
     let moved = false;
     let ignoreHandleClick = false;
+    let samples = [];
 
     const canStartFrom = (target) => {
       if (!target) return false;
@@ -1394,21 +1594,43 @@
       return true;
     };
 
-    const flushTransform = () => {
+    const recordSample = (y) => {
+      const now = performance.now();
+      samples.push({ y, t: now });
+      while (samples.length > 5 || (samples.length > 2 && now - samples[0].t > 120)) {
+        samples.shift();
+      }
+    };
+
+    const computeVelocity = () => {
+      if (samples.length < 2) return 0;
+      const first = samples[0];
+      const last = samples[samples.length - 1];
+      const dt = last.t - first.t;
+      if (dt < 6) return 0;
+      return (last.y - first.y) / dt; // px per ms (+down, -up)
+    };
+
+    const flushFrame = () => {
       rafId = 0;
-      sheet.style.transform = `translate3d(0, ${latestOffset}px, 0)`;
-      const p = maxOffset > 0 ? Math.max(0, Math.min(1, 1 - latestOffset / maxOffset)) : 1;
-      sheet.style.setProperty("--drag-p", p.toFixed(2));
+      applyPlayerOffset(latestOffset);
     };
 
     const onStart = (y, target) => {
+      if (overlay.classList.contains("hidden") || overlay.classList.contains("closing")) return false;
       if (!canStartFrom(target)) return false;
+      // Interrupt any running snap animation seamlessly right at its live position
+      const wasAnimating = !!fpMotion.tweenId;
+      cancelPlayerTween();
+      fpMotion.maxOffset = computeHalfOffsetY();
+      fpMotion.dismissOffset = computeDismissOffsetY();
       dragging = true;
       moved = false;
       startY = y;
-      maxOffset = computeHalfOffsetY();
-      startOffset = state.playerSnap === "full" ? 0 : maxOffset;
+      startOffset = wasAnimating ? fpMotion.offsetY : (state.playerSnap === "full" ? 0 : fpMotion.maxOffset);
       latestOffset = startOffset;
+      samples = [{ y, t: performance.now() }];
+      overlay.classList.remove("is-animating");
       return true;
     };
 
@@ -1416,43 +1638,70 @@
       if (!dragging) return;
       const dy = y - startY;
       // In full mode dragging UP inside scroll area, hand control back to native scroll.
-      if (state.playerSnap === "full" && dy < 0 && e && e.target && e.target.closest(".fp-scroll-area")) {
+      if (state.playerSnap === "full" && !moved && dy < -5 && e && e.target && e.target.closest(".fp-scroll-area")) {
         dragging = false;
         if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
-        sheet.classList.remove("dragging");
-        sheet.style.transform = "";
-        sheet.style.removeProperty("--drag-p");
+        overlay.classList.remove("is-dragging");
         return;
       }
-      if (!moved && Math.abs(dy) < 7) return;
+      if (!moved && Math.abs(dy) < 5) return;
       moved = true;
-      sheet.classList.add("dragging");
+      overlay.classList.add("is-dragging");
       if (e && e.cancelable) e.preventDefault();
-      latestOffset = Math.max(0, Math.min(maxOffset + 180, startOffset + dy));
-      if (!rafId) rafId = requestAnimationFrame(flushTransform);
+
+      recordSample(y);
+      const raw = startOffset + dy;
+      // Soft rubber-band resistance above Full
+      if (raw < 0) {
+        latestOffset = Math.max(-28, raw * 0.16);
+      } else {
+        latestOffset = Math.min(fpMotion.dismissOffset, raw);
+      }
+      if (!rafId) rafId = requestAnimationFrame(flushFrame);
     };
 
     const onEnd = (y) => {
       if (!dragging) return;
       dragging = false;
-      if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
-      sheet.classList.remove("dragging");
-      sheet.style.transform = "";
-      sheet.style.removeProperty("--drag-p");
+      if (rafId) { cancelAnimationFrame(rafId); rafId = 0; applyPlayerOffset(latestOffset); }
+      recordSample(y);
+      const vy = computeVelocity();
       const dy = y - startY;
+      overlay.classList.remove("is-dragging");
 
       if (!moved) return;
       ignoreHandleClick = true;
-      setTimeout(() => { ignoreHandleClick = false; }, 120);
+      setTimeout(() => { ignoreHandleClick = false; }, 140);
 
-      if (state.playerSnap === "half" && dy > 110) {
-        overlay.classList.add("hidden");
+      const maxOff = fpMotion.maxOffset;
+      const current = fpMotion.offsetY;
+
+      // Velocity-aware native-feeling sheet decisions:
+      // Quick flick down from Half (or dragging past Half+95px) smoothly glides off-screen
+      if (current > maxOff + 95 || (state.playerSnap === "half" && current > maxOff + 24 && vy > 0.55)) {
+        closeFullPlayer({ velocity: vy });
         return;
       }
-      if (dy < -45 || (dy <= 35 && latestOffset < maxOffset * 0.5)) {
-        setPlayerSnap("full");
+
+      // Quick flick UP from anywhere -> smoothly glide to Full
+      if (vy < -0.45) {
+        setPlayerSnap("full", { velocity: vy });
+        return;
+      }
+
+      // Quick flick DOWN from Full -> smoothly glide to Half (never jumps straight to hidden)
+      if (vy > 0.5 && current <= maxOff + 24) {
+        setPlayerSnap("half", { velocity: vy });
+        return;
+      }
+
+      // Slow drag -> settle cleanly to nearest detent
+      if (current < maxOff * 0.52) {
+        setPlayerSnap("full", { velocity: vy });
+      } else if (dy < -42 && state.playerSnap === "half") {
+        setPlayerSnap("full", { velocity: vy });
       } else {
-        setPlayerSnap("half");
+        setPlayerSnap("half", { velocity: vy });
       }
     };
 
@@ -1469,9 +1718,8 @@
       if (dragging) {
         dragging = false;
         if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
-        sheet.classList.remove("dragging");
-        sheet.style.transform = "";
-        sheet.style.removeProperty("--drag-p");
+        overlay.classList.remove("is-dragging");
+        setPlayerSnap(state.playerSnap);
       }
     });
 
@@ -1850,7 +2098,7 @@
     const song = state.currentSong;
     if (!song) return;
     $("fp-more-modal").classList.add("hidden");
-    $("full-player").classList.add("hidden");
+    closeFullPlayer({ immediate: true });
     switchTab("search");
     $("search-input").value = song.artist || "";
     runSearch(false);
@@ -1864,7 +2112,7 @@
     if (firstAlbum) {
       openAlbum(firstAlbum);
     } else {
-      $("full-player").classList.add("hidden");
+      closeFullPlayer({ immediate: true });
       switchTab("search");
       $("search-input").value = song.album || song.title || "";
       runSearch(false);
@@ -1971,16 +2219,12 @@
     if (ok && state.currentSong) playSong(state.currentSong);
   });
 
-  $("mini-expand").addEventListener("click", () => {
-    renderFpQueue();
-    $("full-player").classList.remove("hidden");
-    requestAnimationFrame(() => setPlayerSnap("half"));
-  });
-  $("btn-close-player").addEventListener("click", () => $("full-player").classList.add("hidden"));
-  $("btn-close-player-half").addEventListener("click", () => $("full-player").classList.add("hidden"));
+  $("mini-expand").addEventListener("click", openFullPlayer);
+  $("btn-close-player").addEventListener("click", () => closeFullPlayer());
+  $("btn-close-player-half").addEventListener("click", () => closeFullPlayer());
   $("btn-fp-collapse").addEventListener("click", () => {
     if (state.playerSnap === "full") setPlayerSnap("half");
-    else $("full-player").classList.add("hidden");
+    else closeFullPlayer();
   });
 
   audio.addEventListener("play", updatePlayButtons);

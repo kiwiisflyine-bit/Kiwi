@@ -149,6 +149,19 @@ input, textarea, select {
   display: none !important;
 }
 
+.fp-overlay.hidden,
+.fp-overlay.hidden *,
+.subview.hidden,
+.subview.hidden *,
+.modal.hidden,
+.modal.hidden *,
+.mini-player.hidden,
+.mini-player.hidden *,
+.toast.hidden,
+.toast.hidden * {
+  pointer-events: none !important;
+}
+
 .ico {
   width: 20px;
   height: 20px;
@@ -1209,13 +1222,21 @@ input, textarea, select {
   background: var(--bg);
   overflow: hidden;
   opacity: 1;
-  transition: opacity 0.26s ease;
+  visibility: visible;
+  will-change: opacity;
+  contain: layout style;
 }
 
 .fp-overlay.hidden {
   display: block !important;
   opacity: 0;
-  pointer-events: none;
+  visibility: hidden;
+  pointer-events: none !important;
+}
+
+.fp-overlay.closing,
+.fp-overlay.closing * {
+  pointer-events: none !important;
 }
 
 .fp-overlay.hidden .fp-sheet {
@@ -1232,6 +1253,7 @@ input, textarea, select {
   z-index: 1;
   overflow: hidden;
   background: var(--bg);
+  will-change: opacity;
 }
 
 .fp-art {
@@ -1244,16 +1266,25 @@ input, textarea, select {
   border-radius: 0;
   border: none;
   background: var(--surface-2);
-  transform: scale(1);
-  transition: transform 0.38s var(--ease-spring), filter 0.32s ease;
+  transform: translate3d(0, 0, 0) scale(1);
+  transform-origin: center top;
+  will-change: transform;
+  backface-visibility: hidden;
 }
 
 .fp-art.paused {
-  transform: scale(1.03);
+  transform: translate3d(0, 0, 0) scale(1.025);
 }
 
-.fp-overlay[data-snap="full"] .fp-art {
-  filter: brightness(0.82);
+/* GPU-only artwork dim overlay (replaces expensive animated filter: brightness) */
+.fp-stage-dim {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  background: #000000;
+  opacity: 0;
+  pointer-events: none;
+  will-change: opacity;
 }
 
 .fp-stage-scrim {
@@ -1279,9 +1310,14 @@ input, textarea, select {
   justify-content: space-between;
 }
 
-.fp-overlay[data-snap="full"] #btn-fp-more {
-  opacity: 0;
-  pointer-events: none;
+#btn-fp-more {
+  will-change: transform, opacity;
+  transition: none;
+}
+
+.fp-overlay.is-animating #btn-fp-more,
+.fp-overlay.is-dragging #btn-fp-more {
+  transition: none;
 }
 
 .fp-top-btn {
@@ -1299,7 +1335,7 @@ input, textarea, select {
   border-color: rgba(15, 24, 17, 0.14);
 }
 
-/* GPU-accelerated Dark Glassmorphic Bottom Sheet (fixed height, moved ONLY via translate3d for 60fps drag) */
+/* GPU-accelerated Dark Glassmorphic Bottom Sheet (JS rAF physics, 100% GPU translate3d) */
 .fp-sheet {
   position: absolute;
   left: 0;
@@ -1315,28 +1351,24 @@ input, textarea, select {
   box-shadow: 0 -18px 48px rgba(0, 0, 0, 0.65);
   color: #ffffff;
   color-scheme: dark;
-  transform: translate3d(0, var(--fp-sheet-y, 44%), 0);
-  transition: transform 0.32s var(--ease-spring);
+  transform: translate3d(0, 105%, 0);
   will-change: transform;
+  backface-visibility: hidden;
   contain: layout style paint;
-}
-
-.fp-overlay[data-snap="full"] .fp-sheet {
-  transform: translate3d(0, 0px, 0);
 }
 
 .fp-sheet-blur {
   position: absolute;
-  inset: -40px;
+  inset: -24px;
   z-index: 0;
   background-size: cover;
   background-position: center;
-  filter: blur(42px) saturate(155%) brightness(0.5);
-  opacity: 0.72;
+  filter: blur(22px) saturate(145%) brightness(0.46);
+  opacity: 0.68;
   pointer-events: none;
-  transform: translateZ(0);
-  will-change: opacity;
-  transition: background-image 0.45s ease;
+  transform: translate3d(0, 0, 0);
+  backface-visibility: hidden;
+  contain: strict;
 }
 
 .fp-sheet-gradient {
@@ -1346,9 +1378,9 @@ input, textarea, select {
   pointer-events: none;
   background: linear-gradient(
     180deg,
-    rgba(0, 0, 0, 0.28) 0%,
-    rgba(0, 0, 0, 0.62) 45%,
-    rgba(0, 0, 0, 0.9) 100%
+    rgba(0, 0, 0, 0.34) 0%,
+    rgba(0, 0, 0, 0.68) 42%,
+    rgba(0, 0, 0, 0.94) 100%
   );
 }
 
@@ -1376,9 +1408,9 @@ input, textarea, select {
   display: none;
 }
 
-.fp-overlay[data-snap="full"] .fp-scroll-area {
+/* Only enable scrolling & vertical edge mask once settled in Full mode (prevents per-frame mask repaint during drag) */
+.fp-overlay[data-snap="full"]:not(.is-animating):not(.is-dragging) .fp-scroll-area {
   overflow-y: auto;
-  padding-top: 6px;
   padding-bottom: calc(36px + var(--safe-bottom));
   -webkit-mask-image: linear-gradient(
     to bottom,
@@ -1396,27 +1428,18 @@ input, textarea, select {
   );
 }
 
-/* Half vs Full Header Switching */
+/* Half vs Full Header Switching (always mounted; crossfaded via GPU opacity + transform) */
 .fp-full-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
   margin-bottom: 10px;
-  min-height: 30px;
+  min-height: 36px;
 }
 
-.fp-sheet.dragging {
-  transition: none !important;
-}
-
-.fp-sheet.dragging .fp-expanded-body {
-  opacity: var(--drag-p, 1);
-  transform: none;
-  transition: none !important;
-}
-
-.fp-sheet.dragging .fp-scroll-area {
+.fp-overlay.is-dragging .fp-scroll-area,
+.fp-overlay.is-animating .fp-scroll-area {
   overflow-y: hidden;
 }
 
@@ -1477,23 +1500,46 @@ input, textarea, select {
   display: flex;
   align-items: center;
   gap: 8px;
+  will-change: transform, opacity;
 }
 
-/* High-specificity snap visibility rules (cannot be overridden by .fp-pill-actions) */
-.fp-overlay[data-snap="half"] .fp-full-only-actions {
-  display: none !important;
+/* Both button groups stay mounted for butter-smooth crossfade interpolation */
+.fp-full-only-actions {
+  opacity: 0;
+  pointer-events: none;
+  transform: translate3d(0, 6px, 0) scale(0.92);
 }
 
-.fp-overlay[data-snap="full"] .fp-full-only-actions {
-  display: flex !important;
+.fp-half-only-btns {
+  position: absolute;
+  right: 0;
+  top: 50%;
+  transform: translate3d(0, -50%, 0) scale(1);
+  opacity: 1;
+  pointer-events: auto;
 }
 
-.fp-overlay[data-snap="half"] .fp-half-only-btns {
-  display: flex !important;
+.fp-overlay[data-snap="full"]:not(.is-animating):not(.is-dragging) .fp-full-only-actions {
+  pointer-events: auto;
 }
 
-.fp-overlay[data-snap="full"] .fp-half-only-btns {
-  display: none !important;
+.fp-overlay[data-snap="full"]:not(.is-animating):not(.is-dragging) .fp-half-only-btns {
+  pointer-events: none;
+}
+
+.fp-overlay[data-snap="half"]:not(.is-animating):not(.is-dragging) .fp-full-only-actions {
+  pointer-events: none;
+}
+
+.fp-overlay[data-snap="half"]:not(.is-animating):not(.is-dragging) .fp-half-only-btns {
+  pointer-events: auto;
+}
+
+.fp-overlay.is-animating .fp-full-only-actions,
+.fp-overlay.is-animating .fp-half-only-btns,
+.fp-overlay.is-dragging .fp-full-only-actions,
+.fp-overlay.is-dragging .fp-half-only-btns {
+  pointer-events: none;
 }
 
 .fp-bare-btn {
@@ -1528,15 +1574,18 @@ input, textarea, select {
 }
 
 .fp-title-row {
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+  min-height: 36px;
 }
 
 .fp-title {
   flex: 1;
   min-width: 0;
+  padding-right: 90px;
   font-size: 24px;
   font-weight: 850;
   letter-spacing: -0.03em;
@@ -1546,6 +1595,10 @@ input, textarea, select {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.fp-overlay[data-snap="full"]:not(.is-animating):not(.is-dragging) .fp-title {
+  padding-right: 0;
 }
 
 .fp-artist-row {
@@ -1640,13 +1693,33 @@ input, textarea, select {
   color: #ffffff;
 }
 
-.fp-half-controls {
-  display: block;
-  margin-top: 16px;
+/* Shared control slot: fixed 58px height so Full dock sits snugly above Queue while Half waveform+transport overlay cleanly downward */
+.fp-mode-slot {
+  position: relative;
+  height: 58px;
+  margin-top: 4px;
+  flex-shrink: 0;
 }
 
-.fp-overlay[data-snap="full"] .fp-half-controls {
-  display: none;
+.fp-half-controls {
+  position: absolute;
+  top: 6px;
+  left: 0;
+  right: 0;
+  z-index: 2;
+  opacity: 1;
+  transform: translate3d(0, 0, 0);
+  will-change: transform, opacity;
+}
+
+.fp-overlay[data-snap="full"]:not(.is-animating):not(.is-dragging) .fp-half-controls,
+.fp-overlay.is-animating .fp-half-controls,
+.fp-overlay.is-dragging .fp-half-controls {
+  pointer-events: none;
+}
+
+.fp-overlay[data-snap="half"]:not(.is-animating):not(.is-dragging) .fp-half-controls {
+  pointer-events: auto;
 }
 
 .fp-scrubber {
@@ -1757,18 +1830,23 @@ input, textarea, select {
   filter: brightness(0.9);
 }
 
-/* Borderless 5-icon Bottom Dock (Full mode only) */
+/* Borderless 5-icon Bottom Dock (crossfades smoothly with Half controls inside .fp-mode-slot) */
 .fp-action-row {
-  display: none;
+  position: relative;
+  z-index: 1;
+  display: grid;
   flex-shrink: 0;
   grid-template-columns: repeat(5, 1fr);
   gap: 6px;
-  margin-top: 6px;
-  margin-bottom: 14px;
+  padding-top: 2px;
+  opacity: 0;
+  transform: translate3d(0, 12px, 0);
+  pointer-events: none;
+  will-change: transform, opacity;
 }
 
-.fp-overlay[data-snap="full"] .fp-action-row {
-  display: grid;
+.fp-overlay[data-snap="full"]:not(.is-animating):not(.is-dragging) .fp-action-row {
+  pointer-events: auto;
 }
 
 .fp-dock-btn {
@@ -1816,20 +1894,19 @@ input, textarea, select {
   animation: spin 0.85s linear infinite;
 }
 
-/* Expanded Body: Queue + Recommended Albums (always rendered so live drag UP reveals them immediately) */
+/* Expanded Body: Queue + Recommended Albums (always mounted, interpolated smoothly via transform + opacity) */
 .fp-expanded-body {
+  position: relative;
+  z-index: 1;
   padding-top: 8px;
   padding-bottom: 18px;
   opacity: 0;
-  transform: translate3d(0, 8px, 0);
+  transform: translate3d(0, 88px, 0);
   pointer-events: none;
   will-change: transform, opacity;
-  transition: opacity 0.22s ease, transform 0.28s var(--ease-spring);
 }
 
-.fp-overlay[data-snap="full"] .fp-expanded-body {
-  opacity: 1;
-  transform: translate3d(0, 0, 0);
+.fp-overlay:not(.hidden):not(.closing):not(.is-animating):not(.is-dragging)[data-snap="full"] .fp-expanded-body {
   pointer-events: auto;
 }
 
