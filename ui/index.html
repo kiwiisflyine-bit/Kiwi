@@ -215,9 +215,12 @@
 
   <!-- Two-State Draggable Full Player (Half / Full) -->
   <div id="full-player" class="fp-overlay hidden" data-snap="half" aria-modal="true" role="dialog">
-    <!-- Full-bleed top-half thumbnail behind the rounded details sheet -->
+    <!-- Full-bleed seamless thumbnail + inverted mirror underneath behind the frosted glass sheet -->
     <div class="fp-stage" id="fp-stage">
-      <img id="fp-art" class="fp-art" src="" alt="" />
+      <div class="fp-art-stack" id="fp-art-stack">
+        <img id="fp-art" class="fp-art" src="" alt="" />
+        <img id="fp-art-mirror" class="fp-art-mirror" src="" alt="" aria-hidden="true" />
+      </div>
       <div class="fp-stage-dim" id="fp-stage-dim" aria-hidden="true"></div>
       <div class="fp-stage-scrim" aria-hidden="true"></div>
       <div class="fp-stage-top">
@@ -236,10 +239,8 @@
       </div>
     </div>
 
-    <!-- Draggable Dark Glassmorphic Sheet (always above thumbnail, forced dark scheme) -->
+    <!-- Draggable Glassmorphic Sheet (true backdrop-filter glass over full-screen artwork) -->
     <div class="fp-sheet" id="fp-sheet">
-      <div class="fp-sheet-blur" id="fp-sheet-blur" aria-hidden="true"></div>
-      <div class="fp-sheet-gradient" aria-hidden="true"></div>
       <div class="fp-sheet-inner">
         <!-- Slim Grab Handle (pinned for dragging) -->
         <div class="fp-drag-zone" id="fp-drag-zone">
@@ -569,21 +570,67 @@
           </div>
         </div>
 
-        <div id="exp-blur-controls" class="exp-group">
+        <div id="exp-blur-controls" class="exp-group exp-subcard">
+          <div class="exp-subhead">
+            <span class="exp-group-label">Blur Window</span>
+            <button type="button" id="btn-reset-blur" class="exp-reset-btn">Reset</button>
+          </div>
           <label class="slider-field">
             <span class="slider-head">
               <span>Blur intensity</span>
               <span id="exp-blur-px-val" class="slider-val">22px</span>
             </span>
-            <input type="range" id="exp-blur-px" class="exp-range" min="4" max="44" step="1" value="22" />
+            <input type="range" id="exp-blur-px" class="exp-range" min="0" max="40" step="1" value="22" />
           </label>
           <label class="slider-field">
             <span class="slider-head">
               <span>Transparency</span>
               <span id="exp-blur-alpha-val" class="slider-val">55%</span>
             </span>
-            <input type="range" id="exp-blur-alpha" class="exp-range" min="15" max="90" step="1" value="55" />
+            <input type="range" id="exp-blur-alpha" class="exp-range" min="10" max="92" step="1" value="55" />
           </label>
+        </div>
+
+        <div class="exp-group exp-subcard">
+          <div class="exp-subhead">
+            <span class="exp-group-label">Dark Theme Colors</span>
+            <button type="button" id="btn-reset-dark" class="exp-reset-btn">Reset</button>
+          </div>
+          <div class="color-grid">
+            <label class="color-field">
+              <span>Background</span>
+              <input type="color" id="exp-dark-bg" class="color-input" value="#060707" />
+            </label>
+            <label class="color-field">
+              <span>Cards</span>
+              <input type="color" id="exp-dark-card" class="color-input" value="#161818" />
+            </label>
+            <label class="color-field">
+              <span>Buttons / Pills</span>
+              <input type="color" id="exp-dark-btn" class="color-input" value="#202222" />
+            </label>
+          </div>
+        </div>
+
+        <div class="exp-group exp-subcard">
+          <div class="exp-subhead">
+            <span class="exp-group-label">Light Theme Colors</span>
+            <button type="button" id="btn-reset-light" class="exp-reset-btn">Reset</button>
+          </div>
+          <div class="color-grid">
+            <label class="color-field">
+              <span>Background</span>
+              <input type="color" id="exp-light-bg" class="color-input" value="#f1f2f4" />
+            </label>
+            <label class="color-field">
+              <span>Cards</span>
+              <input type="color" id="exp-light-card" class="color-input" value="#ffffff" />
+            </label>
+            <label class="color-field">
+              <span>Buttons / Pills</span>
+              <input type="color" id="exp-light-btn" class="color-input" value="#e4e6e5" />
+            </label>
+          </div>
         </div>
 
         <div class="exp-group">

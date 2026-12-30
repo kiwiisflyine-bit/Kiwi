@@ -120,26 +120,41 @@
     document.querySelectorAll("#theme-switcher .seg-btn").forEach((b) => {
       b.classList.toggle("active", b.dataset.themeChoice === state.themePref);
     });
+    if (typeof applyCustomPalette === "function") applyCustomPalette();
     if (typeof drawSquiggle === "function") drawSquiggle();
   }
 
   // ---- Experimental Preferences (persisted in localStorage) ----
+  const DEFAULT_DARK_COLORS = { bg: "#060707", card: "#161818", btn: "#202222" };
+  const DEFAULT_LIGHT_COLORS = { bg: "#f1f2f4", card: "#ffffff", btn: "#e4e6e5" };
+  const DEFAULT_BLUR = { blurPx: 22, blurAlpha: 55 };
+
   const EXP_DEFAULTS = {
     fullPlayBtn: true,
     fpTheme: "blur",   // "blur" | "app"
-    blurPx: 22,        // 4..44 px
-    blurAlpha: 55,     // 15..90 % transparency (higher = more see-through)
+    blurPx: DEFAULT_BLUR.blurPx,
+    blurAlpha: DEFAULT_BLUR.blurAlpha,
     sqSpeed: 4.4,      // 0.5..10
     sqWaveLen: 28,     // 14..56 px
     sqHeight: 4.2,     // 1.2..8.0 px
+    darkColors: Object.assign({}, DEFAULT_DARK_COLORS),
+    lightColors: Object.assign({}, DEFAULT_LIGHT_COLORS),
+    customDark: false,
+    customLight: false,
   };
 
   function loadExp() {
     try {
       const saved = JSON.parse(localStorage.getItem("kiwi-exp") || "{}");
-      return Object.assign({}, EXP_DEFAULTS, saved && typeof saved === "object" ? saved : {});
+      const merged = Object.assign({}, EXP_DEFAULTS, saved && typeof saved === "object" ? saved : {});
+      merged.darkColors = Object.assign({}, DEFAULT_DARK_COLORS, (saved && saved.darkColors) || {});
+      merged.lightColors = Object.assign({}, DEFAULT_LIGHT_COLORS, (saved && saved.lightColors) || {});
+      return merged;
     } catch (_) {
-      return Object.assign({}, EXP_DEFAULTS);
+      return Object.assign({}, EXP_DEFAULTS, {
+        darkColors: Object.assign({}, DEFAULT_DARK_COLORS),
+        lightColors: Object.assign({}, DEFAULT_LIGHT_COLORS),
+      });
     }
   }
 
@@ -151,11 +166,44 @@
     } catch (_) {}
   }
 
+  function hexToRgba(hex, alpha) {
+    const clean = (hex || "").replace("#", "");
+    if (clean.length !== 6) return hex;
+    const r = parseInt(clean.slice(0, 2), 16);
+    const g = parseInt(clean.slice(2, 4), 16);
+    const b = parseInt(clean.slice(4, 6), 16);
+    if (!Number.isFinite(r) || !Number.isFinite(g) || !Number.isFinite(b)) return hex;
+    return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+  }
+
+  function applyCustomPalette() {
+    const root = document.documentElement;
+    const isLight = root.dataset.theme === "light";
+    const useCustom = isLight ? exp.customLight : exp.customDark;
+    const palette = isLight ? exp.lightColors : exp.darkColors;
+    const vars = ["--bg", "--surface", "--surface-2", "--surface-solid", "--tile-bg", "--tile-bg-active"];
+    if (!useCustom) {
+      vars.forEach((v) => root.style.removeProperty(v));
+      const meta = $("meta-theme-color");
+      if (meta) meta.setAttribute("content", isLight ? "#f1f2f4" : "#060707");
+      return;
+    }
+    root.style.setProperty("--bg", palette.bg);
+    root.style.setProperty("--surface", palette.card);
+    root.style.setProperty("--surface-solid", palette.card);
+    root.style.setProperty("--surface-2", hexToRgba(palette.btn, isLight ? 0.55 : 0.72));
+    root.style.setProperty("--tile-bg", palette.btn);
+    root.style.setProperty("--tile-bg-active", hexToRgba(palette.btn, isLight ? 0.85 : 0.92));
+    const meta = $("meta-theme-color");
+    if (meta) meta.setAttribute("content", palette.bg);
+  }
+
   function isFpLight() {
     return exp.fpTheme === "app" && document.documentElement.dataset.theme === "light";
   }
 
   function applyExpSettings() {
+    applyCustomPalette();
     const overlay = $("full-player");
     const more = $("fp-more-modal");
     if (overlay) {
@@ -163,8 +211,8 @@
       overlay.dataset.fullPlay = exp.fullPlayBtn ? "true" : "false";
       // Safe blur cap on Android WebView to avoid compositor tile artifacts.
       const isAndroid = /android/i.test(navigator.userAgent || "");
-      const safeBlur = isAndroid ? Math.min(28, Number(exp.blurPx) || 22) : (Number(exp.blurPx) || 22);
-      const tintAlpha = Math.max(0.08, Math.min(0.88, 1 - (Number(exp.blurAlpha) || 55) / 100));
+      const safeBlur = isAndroid ? Math.min(28, Number(exp.blurPx) || 0) : (Number(exp.blurPx) || 0);
+      const tintAlpha = Math.max(0.06, Math.min(0.92, 1 - (Number(exp.blurAlpha) || 55) / 100));
       overlay.style.setProperty("--fp-blur-px", `${safeBlur}px`);
       overlay.style.setProperty("--fp-grad-top", Math.min(0.9, tintAlpha * 0.65).toFixed(2));
       overlay.style.setProperty("--fp-grad-mid", Math.min(0.94, tintAlpha * 1.15).toFixed(2));
@@ -194,6 +242,14 @@
     bindVal("exp-sq-speed", exp.sqSpeed, "");
     bindVal("exp-sq-wave", exp.sqWaveLen, "px");
     bindVal("exp-sq-height", exp.sqHeight, "px");
+
+    const setInput = (id, val) => { const el = $(id); if (el) el.value = val; };
+    setInput("exp-dark-bg", exp.darkColors.bg);
+    setInput("exp-dark-card", exp.darkColors.card);
+    setInput("exp-dark-btn", exp.darkColors.btn);
+    setInput("exp-light-bg", exp.lightColors.bg);
+    setInput("exp-light-card", exp.lightColors.card);
+    setInput("exp-light-btn", exp.lightColors.btn);
 
     if (typeof drawSquiggle === "function") drawSquiggle();
     if (typeof syncAllMarquees === "function") syncAllMarquees();
@@ -235,6 +291,59 @@
     wireRange("exp-sq-speed", "sqSpeed", "", true);
     wireRange("exp-sq-wave", "sqWaveLen", "px", false);
     wireRange("exp-sq-height", "sqHeight", "px", true);
+
+    const wireColor = (id, mode, key) => {
+      const inp = $(id);
+      if (!inp) return;
+      inp.addEventListener("input", () => {
+        if (mode === "dark") {
+          exp.darkColors[key] = inp.value;
+          exp.customDark = true;
+        } else {
+          exp.lightColors[key] = inp.value;
+          exp.customLight = true;
+        }
+        saveExp();
+        applyCustomPalette();
+      });
+    };
+    wireColor("exp-dark-bg", "dark", "bg");
+    wireColor("exp-dark-card", "dark", "card");
+    wireColor("exp-dark-btn", "dark", "btn");
+    wireColor("exp-light-bg", "light", "bg");
+    wireColor("exp-light-card", "light", "card");
+    wireColor("exp-light-btn", "light", "btn");
+
+    const btnResetBlur = $("btn-reset-blur");
+    if (btnResetBlur) {
+      btnResetBlur.addEventListener("click", () => {
+        exp.blurPx = DEFAULT_BLUR.blurPx;
+        exp.blurAlpha = DEFAULT_BLUR.blurAlpha;
+        saveExp();
+        applyExpSettings();
+        showToast("Blur settings reset");
+      });
+    }
+    const btnResetDark = $("btn-reset-dark");
+    if (btnResetDark) {
+      btnResetDark.addEventListener("click", () => {
+        exp.darkColors = Object.assign({}, DEFAULT_DARK_COLORS);
+        exp.customDark = false;
+        saveExp();
+        applyExpSettings();
+        showToast("Dark theme colors reset");
+      });
+    }
+    const btnResetLight = $("btn-reset-light");
+    if (btnResetLight) {
+      btnResetLight.addEventListener("click", () => {
+        exp.lightColors = Object.assign({}, DEFAULT_LIGHT_COLORS);
+        exp.customLight = false;
+        saveExp();
+        applyExpSettings();
+        showToast("Light theme colors reset");
+      });
+    }
   }
 
   // ---- Gentle Marquee with Fading Edges (activates ONLY when text overflows) ----
@@ -1330,10 +1439,8 @@
     const src = url || "";
     $("mini-art").src = src;
     $("fp-art").src = src;
-    const blur = $("fp-sheet-blur");
-    if (blur) {
-      blur.style.backgroundImage = src ? `url("${src.replace(/"/g, "%22")}")` : "none";
-    }
+    const mirror = $("fp-art-mirror");
+    if (mirror) mirror.src = src;
   }
 
   function renderFpQueue() {
@@ -1506,7 +1613,7 @@
         overlay: $("full-player"),
         sheet: $("fp-sheet"),
         scroller: $("fp-scroll-area"),
-        art: $("fp-art"),
+        artStack: $("fp-art-stack"),
         stageDim: $("fp-stage-dim"),
         topMore: $("btn-fp-more"),
         swapHalf: $("btn-close-player-half"),
@@ -1540,11 +1647,11 @@
     els.sheet.style.transform = `translate3d(0, ${offsetY.toFixed(1)}px, 0)`;
     els.overlay.style.opacity = (1 - dismissP * 0.94).toFixed(3);
 
-    // Subtle GPU scale & black dim overlay on artwork (no animated CSS filter)
-    if (els.art) {
-      const pausedExtra = els.art.classList.contains("paused") ? 0.02 : 0;
+    // Subtle GPU scale & black dim overlay on full-screen mirrored artwork stack
+    if (els.artStack) {
+      const pausedExtra = els.artStack.classList.contains("paused") ? 0.02 : 0;
       const artScale = 1 + pausedExtra + p * 0.04;
-      els.art.style.transform = `translate3d(0, ${(-p * 18).toFixed(1)}px, 0) scale(${artScale.toFixed(3)})`;
+      els.artStack.style.transform = `translate3d(0, ${(-p * 18).toFixed(1)}px, 0) scale(${artScale.toFixed(3)})`;
     }
     if (els.stageDim) {
       els.stageDim.style.opacity = (p * 0.24).toFixed(3);
@@ -2066,7 +2173,8 @@
     $("btn-fp-play").innerHTML = icon;
     const fullBtn = $("btn-fp-play-full");
     if (fullBtn) fullBtn.innerHTML = icon;
-    $("fp-art").classList.toggle("paused", paused);
+    const artStack = $("fp-art-stack");
+    if (artStack) artStack.classList.toggle("paused", paused);
     ensureSquiggleAnim();
   }
 
