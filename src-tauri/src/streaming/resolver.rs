@@ -474,7 +474,9 @@ impl StreamResolver {
 pub fn build_media_http_client() -> reqwest::Client {
     reqwest::Client::builder()
         .http1_only()
-        .pool_max_idle_per_host(2)
+        .pool_max_idle_per_host(6)
+        .pool_idle_timeout(Duration::from_secs(45))
+        .tcp_keepalive(Duration::from_secs(30))
         .timeout(Duration::from_secs(30))
         .build()
         .unwrap_or_else(|_| reqwest::Client::new())

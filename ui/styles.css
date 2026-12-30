@@ -499,7 +499,7 @@ input, textarea, select {
 .home-song-grid::-webkit-scrollbar,
 .chips::-webkit-scrollbar,
 .fp-queue-row::-webkit-scrollbar,
-.fp-expanded-body::-webkit-scrollbar {
+.fp-scroll-area::-webkit-scrollbar {
   display: none;
 }
 
@@ -1247,6 +1247,11 @@ input, textarea, select {
   justify-content: space-between;
 }
 
+.fp-overlay[data-snap="full"] #btn-fp-more {
+  opacity: 0;
+  pointer-events: none;
+}
+
 .fp-top-btn {
   background: rgba(0, 0, 0, 0.42);
   color: #ffffff;
@@ -1268,7 +1273,7 @@ input, textarea, select {
   left: 0;
   right: 0;
   bottom: 0;
-  height: auto;
+  height: var(--fp-half-h, 316px);
   max-height: 58%;
   z-index: 10;
   overflow: hidden;
@@ -1314,10 +1319,62 @@ input, textarea, select {
 .fp-sheet-inner {
   position: relative;
   z-index: 2;
-  height: auto;
-  padding: 0 18px calc(12px + var(--safe-bottom));
+  height: 100%;
+  padding: 0 0 calc(8px + var(--safe-bottom));
   display: flex;
   flex-direction: column;
+  min-height: 0;
+}
+
+/* Unified vertical scroll area inside the sheet */
+.fp-scroll-area {
+  flex: 1;
+  min-height: 0;
+  overflow-y: hidden;
+  overflow-x: hidden;
+  -webkit-overflow-scrolling: touch;
+  padding: 0 18px 8px;
+}
+
+.fp-scroll-area::-webkit-scrollbar {
+  display: none;
+}
+
+.fp-overlay[data-snap="full"] .fp-scroll-area {
+  overflow-y: auto;
+  padding-top: 6px;
+  padding-bottom: calc(36px + var(--safe-bottom));
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent 0%,
+    #000 18px,
+    #000 calc(100% - 34px),
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    transparent 0%,
+    #000 18px,
+    #000 calc(100% - 34px),
+    transparent 100%
+  );
+}
+
+/* Half vs Full Header Switching */
+.fp-full-header {
+  display: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.fp-overlay[data-snap="full"] .fp-full-header {
+  display: flex;
+}
+
+.fp-overlay[data-snap="full"] .fp-half-only-btn {
+  display: none;
 }
 
 .fp-overlay[data-snap="full"] .fp-sheet {
@@ -1325,13 +1382,18 @@ input, textarea, select {
   max-height: calc(100% - 48px - var(--safe-top));
 }
 
-.fp-overlay[data-snap="full"] .fp-sheet-inner {
-  height: 100%;
-}
-
 .fp-sheet.dragging {
   max-height: none !important;
   transition: none !important;
+}
+
+.fp-sheet.dragging .fp-expanded-body {
+  opacity: var(--drag-p, 1);
+  transform: none;
+}
+
+.fp-sheet.dragging .fp-scroll-area {
+  overflow-y: hidden;
 }
 
 /* Slim Grab Handle */
@@ -1475,29 +1537,71 @@ input, textarea, select {
   margin: 14px 0 10px;
 }
 
+/* Animated 2-line Sliding Lyrics (prev on line 1 faded, current on line 2 bright) */
 .fp-lyrics {
   display: none;
+  padding: 2px 0;
+}
+
+.fp-lyric-viewport {
+  position: relative;
+  height: 52px;
+  overflow: hidden;
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent 0%,
+    #000 10px,
+    #000 100%
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    transparent 0%,
+    #000 10px,
+    #000 100%
+  );
+}
+
+.fp-lyric-track {
+  display: flex;
   flex-direction: column;
-  gap: 5px;
-  padding: 2px 2px;
-  min-height: 50px;
+  justify-content: flex-end;
+  gap: 6px;
+  height: 100%;
+  will-change: transform, opacity;
+}
+
+.fp-lyric-track.sliding {
+  animation: lyricSlideUp 0.42s var(--ease-spring) both;
+}
+
+@keyframes lyricSlideUp {
+  0% {
+    opacity: 0.45;
+    transform: translateY(20px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
 }
 
 .fp-lyric-line {
-  font-size: 15.5px;
-  line-height: 1.38;
-  font-weight: 550;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  line-height: 1.32;
 }
 
-.fp-lyric-line.active {
-  color: rgba(255, 255, 255, 0.9);
+.fp-lyric-line.prev {
+  font-size: 13.5px;
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.4);
 }
 
-.fp-lyric-line.muted {
-  color: rgba(255, 255, 255, 0.45);
+.fp-lyric-line.curr {
+  font-size: 16.5px;
+  font-weight: 680;
+  color: #ffffff;
 }
 
 .fp-half-controls {
@@ -1505,7 +1609,7 @@ input, textarea, select {
 }
 
 .fp-overlay[data-snap="full"] .fp-lyrics {
-  display: flex;
+  display: block;
   animation: viewEnter 0.25s var(--ease-spring) both;
 }
 
@@ -1517,14 +1621,14 @@ input, textarea, select {
   margin-bottom: 12px;
 }
 
-/* Interactive 65-bar Waveform SeekBar */
+/* Interactive 100-bar Thin High-Contrast Waveform SeekBar */
 .fp-waveform {
   width: 100%;
-  height: 40px;
+  height: 44px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 2px;
+  gap: 1.5px;
   touch-action: none;
   cursor: pointer;
   padding: 2px 0;
@@ -1532,12 +1636,12 @@ input, textarea, select {
 
 .wf-bar {
   flex: 1 1 0;
-  min-width: 2px;
-  max-width: 3.5px;
-  height: 18%;
+  min-width: 1px;
+  max-width: 2px;
+  height: 12%;
   border-radius: 999px;
   background: rgba(255, 255, 255, 0.25);
-  transition: height 0.16s ease, background-color 0.12s linear;
+  transition: height 0.22s var(--ease-spring), background-color 0.1s linear;
   pointer-events: none;
 }
 
@@ -1674,20 +1778,20 @@ input, textarea, select {
   animation: spin 0.85s linear infinite;
 }
 
-/* Expanded Body: Queue + Recommended Albums (collapsed completely in half mode) */
+/* Expanded Body: Queue + Recommended Albums (always rendered so live drag UP reveals them immediately) */
 .fp-expanded-body {
-  display: none;
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  overflow-x: hidden;
-  -webkit-overflow-scrolling: touch;
+  padding-top: 8px;
   padding-bottom: 18px;
+  opacity: 0;
+  transform: translateY(10px);
+  pointer-events: none;
+  transition: opacity 0.22s ease, transform 0.28s var(--ease-spring);
 }
 
 .fp-overlay[data-snap="full"] .fp-expanded-body {
-  display: block;
-  animation: viewEnter 0.28s var(--ease-spring) both;
+  opacity: 1;
+  transform: translateY(0);
+  pointer-events: auto;
 }
 
 .fp-section-head {
@@ -1723,14 +1827,33 @@ input, textarea, select {
   color: #ffffff;
 }
 
+/* Fade wrapper eliminates hard invisible-box cuts on left & right of Queue */
+.fp-queue-fade-wrap {
+  margin: 0 -18px;
+  -webkit-mask-image: linear-gradient(
+    to right,
+    transparent 0%,
+    #000 24px,
+    #000 calc(100% - 34px),
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    to right,
+    transparent 0%,
+    #000 24px,
+    #000 calc(100% - 34px),
+    transparent 100%
+  );
+}
+
 /* Queue Cards — exact structural match to Home's Keep Listening (.shelf-card) */
 .fp-queue-row {
   display: flex;
   gap: 12px;
   overflow-x: auto;
-  margin: 0 -18px;
-  padding: 2px 18px 8px;
+  padding: 4px 26px 10px 26px;
   scroll-snap-type: x proximity;
+  scroll-padding-left: 26px;
 }
 
 .fp-q-card {

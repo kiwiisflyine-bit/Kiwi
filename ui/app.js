@@ -137,22 +137,15 @@
     btn.addEventListener("click", () => applyTheme(btn.dataset.themeChoice));
   });
 
-  const WF_BARS = 65;
-  const isIOS = /iPhone|iPad|iPod/i.test(navigator.userAgent) ||
-    (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  const WF_BARS = 100;
 
   const wfState = {
     videoId: null,
-    peaks: new Array(WF_BARS).fill(0.16),
-    sampled: new Array(WF_BARS).fill(false),
+    peaks: new Array(WF_BARS).fill(0.14),
     saved: false,
     progressPct: 0,
     barsEl: [],
-    analyser: null,
-    audioCtx: null,
-    meterFailed: false,
-    timeBuf: null,
-    seedPhase: 0,
+    abortCtrl: null,
   };
 
   function hashSeed(str) {
@@ -164,6 +157,51 @@
     return (h >>> 0) / 4294967295;
   }
 
+  // Amplify quiet vs loud differences so the waveform has sharp, energetic shifts.
+  function amplifyDynamicContrast(raw) {
+    if (!raw || !raw.length) return new Array(WF_BARS).fill(0.14);
+    const sorted = raw.slice().sort((a, b) => a - b);
+    const pLow = sorted[Math.floor(sorted.length * 0.08)] || 0;
+    const pHigh = sorted[Math.floor(sorted.length * 0.98)] || 1;
+    const span = Math.max(0.0001, pHigh - pLow);
+
+    const out = raw.map((v, i) => {
+      const lin = Math.max(0, Math.min(1, (v - pLow) / span));
+      // Steep power curve creates deep valleys and crisp tall spikes.
+      let shaped = Math.pow(lin, 1.9);
+      // Local transient boost against neighbors.
+      const prev = raw[Math.max(0, i - 1)];
+      const next = raw[Math.min(raw.length - 1, i + 1)];
+      const neighbor = (prev + next) * 0.5;
+      if (v > neighbor * 1.06) {
+        shaped = Math.min(1, shaped * 1.18 + 0.06);
+      } else if (v < neighbor * 0.94) {
+        shaped = Math.max(0.12, shaped * 0.72);
+      }
+      return Math.max(0.12, Math.min(1.0, shaped));
+    });
+    return out;
+  }
+
+  function buildEnergeticFallback(videoId) {
+    let s = Math.floor(hashSeed(videoId || "kiwi") * 0xffffffff) || 1234567;
+    const nextRand = () => {
+      s ^= s << 13;
+      s ^= s >>> 17;
+      s ^= s << 5;
+      return ((s >>> 0) / 4294967295);
+    };
+    const raw = [];
+    for (let i = 0; i < WF_BARS; i++) {
+      const t = i / WF_BARS;
+      const section = (t > 0.14 && t < 0.36) || (t > 0.48 && t < 0.80) ? 1.0 : 0.42;
+      const spike = nextRand();
+      const beat = i % 3 === 0 ? 1.15 : i % 2 === 0 ? 0.58 : 0.85;
+      raw.push(section * (0.2 + 0.8 * Math.pow(spike, 1.6)) * beat);
+    }
+    return amplifyDynamicContrast(raw);
+  }
+
   function initWaveformBars() {
     const el = $("fp-waveform");
     if (!el || wfState.barsEl.length === WF_BARS) return;
@@ -172,7 +210,7 @@
     for (let i = 0; i < WF_BARS; i++) {
       const b = document.createElement("span");
       b.className = "wf-bar";
-      b.style.height = "16%";
+      b.style.height = "12%";
       el.appendChild(b);
       wfState.barsEl.push(b);
     }
@@ -187,145 +225,86 @@
     el.setAttribute("aria-valuenow", String(Math.round(wfState.progressPct)));
     for (let i = 0; i < WF_BARS; i++) {
       const bar = wfState.barsEl[i];
-      const h = Math.round(Math.max(0.15, Math.min(1.0, wfState.peaks[i] || 0.16)) * 100);
+      const h = Math.round(Math.max(0.12, Math.min(1.0, wfState.peaks[i] || 0.12)) * 100);
       bar.style.height = `${h}%`;
       bar.classList.toggle("played", i < playedCount);
     }
   }
 
   function resetWaveform(videoId) {
+    if (wfState.abortCtrl) {
+      try { wfState.abortCtrl.abort(); } catch (_) {}
+      wfState.abortCtrl = null;
+    }
     wfState.videoId = videoId;
-    wfState.peaks = new Array(WF_BARS).fill(0.16);
-    wfState.sampled = new Array(WF_BARS).fill(false);
+    wfState.peaks = new Array(WF_BARS).fill(0.14);
     wfState.saved = false;
     wfState.progressPct = 0;
-    wfState.seedPhase = hashSeed(videoId || "kiwi") * Math.PI * 2;
     renderWaveform(0);
   }
 
-  function maybeSaveWaveform(force = false) {
-    if (wfState.saved || !wfState.videoId) return;
-    const filled = wfState.sampled.filter(Boolean).length;
-    if (!force && filled < Math.floor(WF_BARS * 0.95)) return;
-    if (filled < Math.floor(WF_BARS * 0.5)) return;
-    wfState.saved = true;
-    const vid = wfState.videoId;
-    const payload = wfState.peaks.map((v) => Math.max(0.15, Math.min(1.0, v)));
-    invoke("save_waveform", { videoId: vid, peaks: payload }).catch(() => {});
-  }
-
-  async function analyzeLocalWaveform(url, videoId, seq) {
+  async function prefetchAndAnalyzeWaveform(info, seq) {
+    const ctrl = new AbortController();
+    wfState.abortCtrl = ctrl;
     try {
       const AC = window.AudioContext || window.webkitAudioContext;
-      if (!AC) return;
-      const resp = await fetch(url);
-      if (!resp.ok) return;
+      if (!AC) throw new Error("No AudioContext");
+      const sep = info.stream_url.includes("?") ? "&" : "?";
+      const fetchUrl = info.is_offline ? info.stream_url : `${info.stream_url}${sep}bg=1`;
+      const resp = await fetch(fetchUrl, { signal: ctrl.signal });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const cl = Number(resp.headers.get("content-length") || 0);
+      // Skip huge (>24 MB) streams so mobile RAM stays safe.
+      if (cl > 24 * 1024 * 1024) throw new Error("Stream too large");
       const buf = await resp.arrayBuffer();
-      if (seq !== state.playSeq || wfState.videoId !== videoId) return;
+      if (seq !== state.playSeq || wfState.videoId !== info.video_id) return;
+
       const ctx = new AC();
-      const audioBuf = await ctx.decodeAudioData(buf);
-      try { await ctx.close(); } catch (_) {}
-      if (seq !== state.playSeq || wfState.videoId !== videoId) return;
+      let audioBuf;
+      try {
+        audioBuf = await ctx.decodeAudioData(buf);
+      } finally {
+        try { await ctx.close(); } catch (_) {}
+      }
+      if (seq !== state.playSeq || wfState.videoId !== info.video_id) return;
 
       const ch = audioBuf.getChannelData(0);
       const step = Math.max(1, Math.floor(ch.length / WF_BARS));
       const raw = [];
-      let maxRms = 0.001;
       for (let i = 0; i < WF_BARS; i++) {
         const start = i * step;
         const end = Math.min(ch.length, start + step);
-        const stride = Math.max(1, Math.floor((end - start) / 1024));
+        const stride = Math.max(1, Math.floor((end - start) / 1400));
         let sumSq = 0;
+        let peak = 0;
         let count = 0;
         for (let j = start; j < end; j += stride) {
           const s = ch[j];
+          const a = Math.abs(s);
+          if (a > peak) peak = a;
           sumSq += s * s;
           count++;
         }
         const rms = Math.sqrt(sumSq / Math.max(1, count));
-        raw.push(rms);
-        if (rms > maxRms) maxRms = rms;
+        // Blend RMS and true peak for dramatic loud/quiet shifts.
+        raw.push(rms * 0.45 + peak * 0.55);
       }
-      wfState.peaks = raw.map((r) => Math.max(0.15, Math.min(1.0, r / maxRms)));
-      wfState.sampled = new Array(WF_BARS).fill(true);
+      wfState.peaks = amplifyDynamicContrast(raw);
+      wfState.saved = true;
       renderWaveform(wfState.progressPct);
-      maybeSaveWaveform(true);
-    } catch (_) {}
-  }
-
-  function ensureRemoteMeter() {
-    // Skip MediaElementAudioSourceNode on iOS WKWebView to guarantee playback never mutes.
-    if (isIOS || wfState.meterFailed || wfState.analyser) return;
-    try {
-      const AC = window.AudioContext || window.webkitAudioContext;
-      if (!AC) { wfState.meterFailed = true; return; }
-      const ctx = new AC();
-      const src = ctx.createMediaElementSource(audio);
-      const analyser = ctx.createAnalyser();
-      analyser.fftSize = 256;
-      src.connect(analyser);
-      analyser.connect(ctx.destination);
-      wfState.audioCtx = ctx;
-      wfState.analyser = analyser;
-      wfState.timeBuf = new Uint8Array(analyser.fftSize);
-    } catch (_) {
-      wfState.meterFailed = true;
+      invoke("save_waveform", {
+        videoId: info.video_id,
+        peaks: wfState.peaks.map((v) => Math.max(0.15, Math.min(1.0, v))),
+      }).catch(() => {});
+    } catch (e) {
+      if (e && e.name === "AbortError") return;
+      if (seq !== state.playSeq || wfState.videoId !== info.video_id) return;
+      // Show a crisp, high-contrast track-seeded fallback immediately rather than flat bars.
+      wfState.peaks = buildEnergeticFallback(info.video_id);
+      renderWaveform(wfState.progressPct);
+    } finally {
+      if (wfState.abortCtrl === ctrl) wfState.abortCtrl = null;
     }
-  }
-
-  function sampleRemoteLoudness(pct) {
-    if (wfState.saved) return;
-    if (isIOS || wfState.meterFailed) {
-      // Progressively fill bins behind playhead on iOS/fallback so bar graph grows smoothly
-      const idx = Math.max(0, Math.min(WF_BARS - 1, Math.floor((pct / 100) * WF_BARS)));
-      if (!wfState.sampled[idx] && !audio.paused) {
-        const t = idx / WF_BARS;
-        const p = wfState.seedPhase;
-        const env =
-          0.48 +
-          0.26 * Math.sin(t * Math.PI * 5 + p) +
-          0.16 * Math.sin(t * Math.PI * 13 + p * 1.7) +
-          0.10 * Math.cos(t * Math.PI * 23 + p * 0.6);
-        wfState.peaks[idx] = Math.max(0.18, Math.min(0.98, env));
-        wfState.sampled[idx] = true;
-        renderWaveform(pct);
-        maybeSaveWaveform(false);
-      }
-      return;
-    }
-
-    const idx = Math.max(0, Math.min(WF_BARS - 1, Math.floor((pct / 100) * WF_BARS)));
-    if (audio.paused || wfState.sampled[idx]) return;
-
-    let level = 0;
-    if (wfState.analyser && wfState.timeBuf) {
-      if (wfState.audioCtx && wfState.audioCtx.state === "suspended") {
-        wfState.audioCtx.resume().catch(() => {});
-      }
-      wfState.analyser.getByteTimeDomainData(wfState.timeBuf);
-      let sumSq = 0;
-      for (let i = 0; i < wfState.timeBuf.length; i++) {
-        const v = (wfState.timeBuf[i] - 128) / 128;
-        sumSq += v * v;
-      }
-      level = Math.min(1, Math.sqrt(sumSq / wfState.timeBuf.length) * 3.2);
-    }
-
-    if (level > 0.04) {
-      wfState.peaks[idx] = Math.max(0.18, Math.min(1.0, level));
-    } else {
-      // Smooth envelope fallback when stream metering returns silence
-      const t = idx / WF_BARS;
-      const p = wfState.seedPhase;
-      const env =
-        0.48 +
-        0.26 * Math.sin(t * Math.PI * 5 + p) +
-        0.16 * Math.sin(t * Math.PI * 13 + p * 1.7);
-      wfState.peaks[idx] = Math.max(0.18, Math.min(0.96, env));
-    }
-    wfState.sampled[idx] = true;
-    renderWaveform(pct);
-    maybeSaveWaveform(false);
   }
 
   async function loadWaveformForTrack(info, seq) {
@@ -333,21 +312,17 @@
     try {
       const cached = await invoke("get_waveform", { videoId: info.video_id });
       if (seq !== state.playSeq || wfState.videoId !== info.video_id) return;
-      if (Array.isArray(cached) && cached.length >= 16) {
-        wfState.peaks = cached.slice(0, WF_BARS);
-        while (wfState.peaks.length < WF_BARS) wfState.peaks.push(0.2);
-        wfState.sampled = new Array(WF_BARS).fill(true);
+      if (Array.isArray(cached) && cached.length >= 60) {
+        wfState.peaks = amplifyDynamicContrast(cached.slice(0, WF_BARS));
+        while (wfState.peaks.length < WF_BARS) wfState.peaks.push(0.18);
         wfState.saved = true;
         renderWaveform(wfState.progressPct);
         return;
       }
     } catch (_) {}
 
-    if (info.is_offline) {
-      analyzeLocalWaveform(info.stream_url, info.video_id, seq);
-    } else if (!isIOS) {
-      ensureRemoteMeter();
-    }
+    // Immediately cache & decode full waveform in background (no real-time waiting, no audio hijacking).
+    prefetchAndAnalyzeWaveform(info, seq);
   }
 
   function setSeekFill(pct) {
@@ -1265,17 +1240,40 @@
     });
   }
 
-  function renderFpLyrics(lines) {
-    const l1 = $("fp-lyric-1");
-    const l2 = $("fp-lyric-2");
-    if (!l1 || !l2) return;
-    if (lines && lines.length) {
-      l1.textContent = lines[0];
-      l2.textContent = lines[1] || "";
-    } else {
-      l1.textContent = "Lyrics space reserved for this track";
-      l2.textContent = "Swipe down for seekbar & controls";
+  let lastLyricIdx = -1;
+  function updateSlidingLyrics(pct = 0) {
+    const prevEl = $("fp-lyric-prev");
+    const currEl = $("fp-lyric-curr");
+    const track = $("fp-lyric-track");
+    if (!prevEl || !currEl || !track) return;
+
+    const lines = state.currentLyrics || [];
+    if (!lines.length) {
+      lastLyricIdx = -1;
+      prevEl.innerHTML = "&nbsp;";
+      currEl.textContent = "Lyrics space ready for this track";
+      track.classList.remove("sliding");
+      return;
     }
+
+    const idx = Math.max(
+      0,
+      Math.min(lines.length - 1, Math.floor((Math.max(0, Math.min(99.9, pct)) / 100) * lines.length))
+    );
+    if (idx === lastLyricIdx) return;
+    lastLyricIdx = idx;
+
+    prevEl.textContent = idx > 0 ? lines[idx - 1] : "\u00A0";
+    currEl.textContent = lines[idx];
+    track.classList.remove("sliding");
+    void track.offsetWidth;
+    track.classList.add("sliding");
+  }
+
+  function renderFpLyrics(lines) {
+    lastLyricIdx = -1;
+    state.currentLyrics = lines || [];
+    updateSlidingLyrics(wfState.progressPct || 0);
   }
 
   function renderFpAlbums(albums) {
@@ -1341,28 +1339,45 @@
     }
   }
 
+  function computeHalfHeight() {
+    const sheet = $("fp-sheet");
+    const dragH = sheet.querySelector(".fp-drag-zone")?.offsetHeight || 28;
+    const metaH = sheet.querySelector(".fp-meta")?.offsetHeight || 58;
+    const slotH = sheet.querySelector(".fp-half-controls")?.offsetHeight || 130;
+    const dockH = sheet.querySelector(".fp-action-row")?.offsetHeight || 48;
+    const safeB = parseInt(getComputedStyle(document.documentElement).getPropertyValue("--safe-bottom") || "0", 10) || 0;
+    // Exact snug height for Half mode so Queue/Albums stay clipped cleanly right below dock.
+    return Math.min(Math.round(window.innerHeight * 0.56), Math.max(268, dragH + metaH + slotH + dockH + 46 + safeB));
+  }
+
   function setPlayerSnap(snap) {
     const overlay = $("full-player");
     const sheet = $("fp-sheet");
+    const scroller = $("fp-scroll-area");
     state.playerSnap = snap === "full" ? "full" : "half";
     sheet.style.height = "";
+    sheet.style.removeProperty("--drag-p");
     overlay.dataset.snap = state.playerSnap;
+    if (state.playerSnap === "half") {
+      if (scroller) scroller.scrollTop = 0;
+      const h = computeHalfHeight();
+      sheet.style.setProperty("--fp-half-h", `${h}px`);
+    } else {
+      updateSlidingLyrics(wfState.progressPct || 0);
+    }
   }
 
   function setupPlayerDrag() {
     const overlay = $("full-player");
     const sheet = $("fp-sheet");
-    const body = $("fp-expanded-body");
+    const scroller = $("fp-scroll-area");
     let startY = 0;
     let startH = 0;
     let dragging = false;
     let moved = false;
     let ignoreHandleClick = false;
 
-    const minH = () => {
-      const natural = sheet.querySelector(".fp-sheet-inner")?.scrollHeight || 280;
-      return Math.min(Math.round(window.innerHeight * 0.58), Math.max(240, natural));
-    };
+    const minH = () => computeHalfHeight();
     const maxH = () => Math.round(window.innerHeight - 48);
 
     const canStartFrom = (target) => {
@@ -1371,8 +1386,8 @@
       if (target.closest("input, .fp-waveform, .fp-queue-row, .fp-album-card, .fp-bare-btn, .fp-dock-btn, .fp-ctrl-btn, .fp-play-circle, .fp-link-btn")) {
         return false;
       }
-      // Inside expanded scroll area, only drag sheet when scrolled to the very top
-      if (target.closest(".fp-expanded-body") && body.scrollTop > 2) {
+      // Inside scroll area in full mode, only drag sheet downward when scrolled to top
+      if (target.closest(".fp-scroll-area") && state.playerSnap === "full" && scroller && scroller.scrollTop > 2) {
         return false;
       }
       return true;
@@ -1390,25 +1405,32 @@
     const onMove = (y, e) => {
       if (!dragging) return;
       const dy = startY - y;
-      // When in full mode dragging UP inside scroll body, let native scroll take over
-      if (state.playerSnap === "full" && dy > 0 && e && e.target && e.target.closest(".fp-expanded-body")) {
+      // When in full mode dragging UP inside scroll area, let native scroll take over
+      if (state.playerSnap === "full" && dy > 0 && e && e.target && e.target.closest(".fp-scroll-area")) {
         dragging = false;
         sheet.classList.remove("dragging");
         sheet.style.height = "";
+        sheet.style.removeProperty("--drag-p");
         return;
       }
       if (!moved && Math.abs(dy) < 8) return;
       moved = true;
       sheet.classList.add("dragging");
       if (e && e.cancelable) e.preventDefault();
-      const next = Math.max(minH() * 0.72, Math.min(maxH(), startH + dy));
+      const lo = minH();
+      const hi = maxH();
+      const next = Math.max(lo * 0.72, Math.min(hi, startH + dy));
       sheet.style.height = `${next}px`;
+      // Reveal Queue & Recommended Albums continuously while dragging upward
+      const p = Math.max(0, Math.min(1, (next - lo) / Math.max(1, (hi - lo) * 0.45)));
+      sheet.style.setProperty("--drag-p", p.toFixed(3));
     };
 
     const onEnd = (y) => {
       if (!dragging) return;
       dragging = false;
       sheet.classList.remove("dragging");
+      sheet.style.removeProperty("--drag-p");
       const dy = startY - y;
       const curH = sheet.getBoundingClientRect().height;
       sheet.style.height = "";
@@ -1442,6 +1464,7 @@
         dragging = false;
         sheet.classList.remove("dragging");
         sheet.style.height = "";
+        sheet.style.removeProperty("--drag-p");
       }
     });
 
@@ -1553,6 +1576,9 @@
       if (seq !== state.playSeq) return;
 
       $("mini-artist").textContent = info.is_offline ? `${info.artist} • Offline` : info.artist;
+      const badgeLabel = info.is_offline ? "Offline mix" : "Song mix";
+      const fullBadge = $("fp-full-badge");
+      if (fullBadge) fullBadge.textContent = badgeLabel;
       updatePlayButtons();
     } catch (e) {
       if (seq !== state.playSeq) return;
@@ -1560,6 +1586,22 @@
       showToast(`Playback failed: ${e}`, true);
     }
   }
+
+  let lastBgHiddenAt = 0;
+  let lastAutoRetryAt = 0;
+
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) {
+      lastBgHiddenAt = Date.now();
+    } else if (lastBgHiddenAt > 0 && Date.now() - lastBgHiddenAt > 20_000) {
+      // Returned from background after >20s: allow seamless stream refresh if OS reclaimed socket or URL expired.
+      state.freshRetried = false;
+      if (state.currentSong && audio.error) {
+        const resumeAt = audio.currentTime || state.resumeAt || 0;
+        playSong(state.currentSong, [], { isRetry: true, resumeAt });
+      }
+    }
+  });
 
   audio.addEventListener("error", async () => {
     const code = audio.error ? audio.error.code : "?";
@@ -1570,6 +1612,8 @@
     } catch (_) {}
     const info = state.currentPlaybackInfo;
     const resumeAt = audio.currentTime || state.resumeAt || 0;
+    const now = Date.now();
+    const cooledDown = now - lastAutoRetryAt > 12_000;
 
     const retryable =
       proxyDiag.includes("403") ||
@@ -1577,21 +1621,28 @@
       proxyDiag.includes("text/plain") ||
       proxyDiag.includes("upstream error") ||
       proxyDiag.includes("mid-stream") ||
-      code === 2;
+      proxyDiag.includes("no proxy request") ||
+      proxyDiag.includes("broken") ||
+      proxyDiag.includes("reset") ||
+      code === 2 ||
+      code === 3 ||
+      code === 4;
 
     if (state.currentSong && info && !info.is_offline && retryable) {
-      // First failure: refresh URLs cleanly without blacklisting VISIONOS / ANDROID_VR.
-      if (!state.freshRetried) {
+      // First failure (or after returning from background): refresh URL cleanly at current position.
+      if (!state.freshRetried || cooledDown) {
         state.freshRetried = true;
+        lastAutoRetryAt = now;
         playSong(state.currentSong, [], { isRetry: true, resumeAt });
         return;
       }
-      // Subsequent failures: exclude the failing client and advance to the next fallback.
+      // Subsequent failures: exclude failing client and try next fallback.
       const prev = state.excludedClients || [];
       if (prev.length < 6) {
         const nextExcluded = prev.includes(info.client_name) ? prev : [...prev, info.client_name];
         if (nextExcluded.length > prev.length) {
           state.excludedClients = nextExcluded;
+          lastAutoRetryAt = now;
           playSong(state.currentSong, nextExcluded, { isRetry: true, resumeAt });
           return;
         }
@@ -1623,16 +1674,29 @@
 
   function updateLikeIcons(liked) {
     const icon = liked ? ICONS.heartFilled : ICONS.heartOutline;
-    $("btn-mini-like").innerHTML = icon;
-    $("btn-mini-like").classList.toggle("liked", !!liked);
-    $("btn-fp-like").innerHTML = icon;
-    $("btn-fp-like").classList.toggle("liked", !!liked);
+    ["btn-mini-like", "btn-fp-like", "btn-fp-like-full"].forEach((id) => {
+      const el = $(id);
+      if (el) {
+        el.innerHTML = icon;
+        el.classList.toggle("liked", !!liked);
+      }
+    });
   }
 
   function togglePlay() {
-    if (!audio.src) return;
-    if (audio.paused) audio.play().catch(() => {});
-    else audio.pause();
+    if (!audio.src) {
+      if (state.currentSong) playSong(state.currentSong);
+      return;
+    }
+    if (audio.paused) {
+      audio.play().catch(() => {
+        if (state.currentSong) {
+          playSong(state.currentSong, [], { isRetry: true, resumeAt: audio.currentTime || 0 });
+        }
+      });
+    } else {
+      audio.pause();
+    }
     updatePlayButtons();
   }
 
@@ -1728,6 +1792,7 @@
   }
 
   $("btn-fp-more").addEventListener("click", openMoreSheet);
+  $("btn-fp-more-full").addEventListener("click", openMoreSheet);
   $("btn-queue-view-all").addEventListener("click", openQueueView);
 
   $("more-volume").addEventListener("input", () => {
@@ -1862,6 +1927,7 @@
     toggleCurrentLike();
   });
   $("btn-fp-like").addEventListener("click", toggleCurrentLike);
+  $("btn-fp-like-full").addEventListener("click", toggleCurrentLike);
 
   $("btn-player-download").addEventListener("click", async () => {
     if (!state.currentSong) return;
@@ -1890,9 +1956,9 @@
   });
 
   $("mini-expand").addEventListener("click", () => {
-    setPlayerSnap("half");
     renderFpQueue();
     $("full-player").classList.remove("hidden");
+    requestAnimationFrame(() => setPlayerSnap("half"));
   });
   $("btn-close-player").addEventListener("click", () => $("full-player").classList.add("hidden"));
   $("btn-fp-collapse").addEventListener("click", () => {
@@ -1903,7 +1969,6 @@
   audio.addEventListener("play", updatePlayButtons);
   audio.addEventListener("pause", updatePlayButtons);
   audio.addEventListener("ended", () => {
-    maybeSaveWaveform(true);
     if (state.repeatMode === "one" && state.currentSong) {
       audio.currentTime = 0;
       audio.play().catch(() => {});
@@ -1941,10 +2006,8 @@
     }
     const pct = dur ? Math.min(100, (cur / dur) * 100) : 0;
     $("mini-progress-bar").style.width = `${pct}%`;
-    if (dur > 0 && !wfState.saved) {
-      sampleRemoteLoudness(pct);
-    }
     renderWaveform(pct);
+    updateSlidingLyrics(pct);
     $("fp-cur").textContent = fmtTime(Math.min(cur, dur || cur));
     $("fp-dur").textContent = fmtTime(dur);
   });
@@ -1966,6 +2029,7 @@
     const preview = (x) => {
       lastPct = pctFromClientX(x);
       renderWaveform(lastPct);
+      updateSlidingLyrics(lastPct);
       const dur = effectiveDuration();
       if (dur > 0) $("fp-cur").textContent = fmtTime((lastPct / 100) * dur);
     };
