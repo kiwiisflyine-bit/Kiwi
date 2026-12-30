@@ -1339,16 +1339,17 @@
     }
   }
 
-  function computeHalfHeight() {
+  function computeHalfOffsetY() {
     const sheet = $("fp-sheet");
+    const sheetH = sheet.getBoundingClientRect().height || Math.round(window.innerHeight - 48);
     const dragH = sheet.querySelector(".fp-drag-zone")?.offsetHeight || 28;
     const headH = sheet.querySelector(".fp-full-header")?.offsetHeight || 38;
     const metaH = sheet.querySelector(".fp-meta")?.offsetHeight || 56;
     const lyricsH = sheet.querySelector("#fp-lyrics")?.offsetHeight || 48;
     const slotH = sheet.querySelector(".fp-half-controls")?.offsetHeight || 150;
     const safeB = parseInt(getComputedStyle(document.documentElement).getPropertyValue("--safe-bottom") || "0", 10) || 0;
-    // Exact snug height for Half mode: Song mix + Title/Artist + 2-line Lyrics + Waveform + Single Transport Row.
-    return Math.min(Math.round(window.innerHeight * 0.62), Math.max(320, dragH + headH + metaH + lyricsH + slotH + 64 + safeB));
+    const visibleH = Math.min(Math.round(window.innerHeight * 0.62), Math.max(320, dragH + headH + metaH + lyricsH + slotH + 64 + safeB));
+    return Math.max(0, Math.round(sheetH - visibleH));
   }
 
   function setPlayerSnap(snap) {
@@ -1356,14 +1357,15 @@
     const sheet = $("fp-sheet");
     const scroller = $("fp-scroll-area");
     state.playerSnap = snap === "full" ? "full" : "half";
-    sheet.style.height = "";
+    sheet.style.transform = "";
     sheet.style.removeProperty("--drag-p");
     overlay.dataset.snap = state.playerSnap;
     if (state.playerSnap === "half") {
       if (scroller) scroller.scrollTop = 0;
-      const h = computeHalfHeight();
-      sheet.style.setProperty("--fp-half-h", `${h}px`);
+      const y = computeHalfOffsetY();
+      sheet.style.setProperty("--fp-sheet-y", `${y}px`);
     } else {
+      sheet.style.setProperty("--fp-sheet-y", "0px");
       updateSlidingLyrics(wfState.progressPct || 0);
     }
   }
@@ -1373,25 +1375,30 @@
     const sheet = $("fp-sheet");
     const scroller = $("fp-scroll-area");
     let startY = 0;
-    let startH = 0;
+    let startOffset = 0;
+    let maxOffset = 320;
+    let latestOffset = 0;
+    let rafId = 0;
     let dragging = false;
     let moved = false;
     let ignoreHandleClick = false;
 
-    const minH = () => computeHalfHeight();
-    const maxH = () => Math.round(window.innerHeight - 48);
-
     const canStartFrom = (target) => {
       if (!target) return false;
-      // Never hijack taps/drags on interactive controls, waveform scrubber, or horizontal scroll carousels
       if (target.closest("input, .fp-waveform, .fp-queue-row, .fp-album-card, .fp-bare-btn, .fp-dock-btn, .fp-ctrl-btn, .fp-play-circle, .fp-link-btn")) {
         return false;
       }
-      // Inside scroll area in full mode, only drag sheet downward when scrolled to top
       if (target.closest(".fp-scroll-area") && state.playerSnap === "full" && scroller && scroller.scrollTop > 2) {
         return false;
       }
       return true;
+    };
+
+    const flushTransform = () => {
+      rafId = 0;
+      sheet.style.transform = `translate3d(0, ${latestOffset}px, 0)`;
+      const p = maxOffset > 0 ? Math.max(0, Math.min(1, 1 - latestOffset / maxOffset)) : 1;
+      sheet.style.setProperty("--drag-p", p.toFixed(2));
     };
 
     const onStart = (y, target) => {
@@ -1399,52 +1406,50 @@
       dragging = true;
       moved = false;
       startY = y;
-      startH = sheet.getBoundingClientRect().height;
+      maxOffset = computeHalfOffsetY();
+      startOffset = state.playerSnap === "full" ? 0 : maxOffset;
+      latestOffset = startOffset;
       return true;
     };
 
     const onMove = (y, e) => {
       if (!dragging) return;
-      const dy = startY - y;
-      // When in full mode dragging UP inside scroll area, let native scroll take over
-      if (state.playerSnap === "full" && dy > 0 && e && e.target && e.target.closest(".fp-scroll-area")) {
+      const dy = y - startY;
+      // In full mode dragging UP inside scroll area, hand control back to native scroll.
+      if (state.playerSnap === "full" && dy < 0 && e && e.target && e.target.closest(".fp-scroll-area")) {
         dragging = false;
+        if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
         sheet.classList.remove("dragging");
-        sheet.style.height = "";
+        sheet.style.transform = "";
         sheet.style.removeProperty("--drag-p");
         return;
       }
-      if (!moved && Math.abs(dy) < 8) return;
+      if (!moved && Math.abs(dy) < 7) return;
       moved = true;
       sheet.classList.add("dragging");
       if (e && e.cancelable) e.preventDefault();
-      const lo = minH();
-      const hi = maxH();
-      const next = Math.max(lo * 0.72, Math.min(hi, startH + dy));
-      sheet.style.height = `${next}px`;
-      // Reveal Queue & Recommended Albums continuously while dragging upward
-      const p = Math.max(0, Math.min(1, (next - lo) / Math.max(1, (hi - lo) * 0.45)));
-      sheet.style.setProperty("--drag-p", p.toFixed(3));
+      latestOffset = Math.max(0, Math.min(maxOffset + 180, startOffset + dy));
+      if (!rafId) rafId = requestAnimationFrame(flushTransform);
     };
 
     const onEnd = (y) => {
       if (!dragging) return;
       dragging = false;
+      if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
       sheet.classList.remove("dragging");
+      sheet.style.transform = "";
       sheet.style.removeProperty("--drag-p");
-      const dy = startY - y;
-      const curH = sheet.getBoundingClientRect().height;
-      sheet.style.height = "";
+      const dy = y - startY;
 
       if (!moved) return;
       ignoreHandleClick = true;
       setTimeout(() => { ignoreHandleClick = false; }, 120);
 
-      if (state.playerSnap === "half" && dy < -105) {
+      if (state.playerSnap === "half" && dy > 110) {
         overlay.classList.add("hidden");
         return;
       }
-      if (dy > 45 || (dy >= -30 && curH > (minH() + maxH()) / 2)) {
+      if (dy < -45 || (dy <= 35 && latestOffset < maxOffset * 0.5)) {
         setPlayerSnap("full");
       } else {
         setPlayerSnap("half");
@@ -1463,13 +1468,13 @@
     sheet.addEventListener("touchcancel", () => {
       if (dragging) {
         dragging = false;
+        if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
         sheet.classList.remove("dragging");
-        sheet.style.height = "";
+        sheet.style.transform = "";
         sheet.style.removeProperty("--drag-p");
       }
     });
 
-    // Pointer fallback for desktop mouse dragging
     sheet.addEventListener("pointerdown", (e) => {
       if (e.pointerType === "touch") return;
       onStart(e.clientY, e.target);
@@ -1483,7 +1488,6 @@
       onEnd(e.clientY);
     });
 
-    // Tap the handle bar to toggle Half <-> Full cleanly
     const toggleSnap = () => {
       if (ignoreHandleClick) return;
       setPlayerSnap(state.playerSnap === "full" ? "half" : "full");
