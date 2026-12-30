@@ -1342,12 +1342,13 @@
   function computeHalfHeight() {
     const sheet = $("fp-sheet");
     const dragH = sheet.querySelector(".fp-drag-zone")?.offsetHeight || 28;
-    const metaH = sheet.querySelector(".fp-meta")?.offsetHeight || 58;
-    const slotH = sheet.querySelector(".fp-half-controls")?.offsetHeight || 130;
-    const dockH = sheet.querySelector(".fp-action-row")?.offsetHeight || 48;
+    const headH = sheet.querySelector(".fp-full-header")?.offsetHeight || 38;
+    const metaH = sheet.querySelector(".fp-meta")?.offsetHeight || 56;
+    const lyricsH = sheet.querySelector("#fp-lyrics")?.offsetHeight || 48;
+    const slotH = sheet.querySelector(".fp-half-controls")?.offsetHeight || 150;
     const safeB = parseInt(getComputedStyle(document.documentElement).getPropertyValue("--safe-bottom") || "0", 10) || 0;
-    // Exact snug height for Half mode so Queue/Albums stay clipped cleanly right below dock.
-    return Math.min(Math.round(window.innerHeight * 0.56), Math.max(268, dragH + metaH + slotH + dockH + 46 + safeB));
+    // Exact snug height for Half mode: Song mix + Title/Artist + 2-line Lyrics + Waveform + Single Transport Row.
+    return Math.min(Math.round(window.innerHeight * 0.62), Math.max(320, dragH + headH + metaH + lyricsH + slotH + 64 + safeB));
   }
 
   function setPlayerSnap(snap) {
@@ -1518,10 +1519,7 @@
     $("fp-artist").textContent = song.artist;
     updatePlayerArtwork(song.thumbnail_url);
     updateLikeIcons(song.is_liked);
-    const dlBtn = $("btn-player-download");
-    dlBtn.classList.remove("spinning");
-    dlBtn.classList.toggle("dl-done", !!song.is_downloaded);
-    dlBtn.innerHTML = song.is_downloaded ? ICONS.check : ICONS.download;
+    setPlayerDownloadState(song.is_downloaded ? "done" : "idle");
     markPlayingRows();
     renderFpQueue();
     if (excludedClients.length === 0 && !isRetry) {
@@ -1683,6 +1681,23 @@
     });
   }
 
+  function setPlayerDownloadState(mode) {
+    ["btn-player-download", "btn-player-download-half"].forEach((id) => {
+      const btn = $(id);
+      if (!btn) return;
+      btn.classList.toggle("spinning", mode === "spinning");
+      btn.classList.toggle("dl-done", mode === "done");
+      btn.innerHTML = mode === "spinning" ? ICONS.spinner : mode === "done" ? ICONS.check : ICONS.download;
+    });
+  }
+
+  function syncShuffleButtons() {
+    ["btn-fp-shuffle", "btn-fp-shuffle-half"].forEach((id) => {
+      const btn = $(id);
+      if (btn) btn.classList.toggle("active", state.shuffle);
+    });
+  }
+
   function togglePlay() {
     if (!audio.src) {
       if (state.currentSong) playSong(state.currentSong);
@@ -1738,11 +1753,13 @@
   });
   $("btn-fp-next").addEventListener("click", playNextTrack);
 
-  $("btn-fp-shuffle").addEventListener("click", () => {
+  function toggleShuffle() {
     state.shuffle = !state.shuffle;
-    $("btn-fp-shuffle").classList.toggle("active", state.shuffle);
+    syncShuffleButtons();
     showToast(state.shuffle ? "Shuffle on" : "Shuffle off");
-  });
+  }
+  $("btn-fp-shuffle").addEventListener("click", toggleShuffle);
+  $("btn-fp-shuffle-half").addEventListener("click", toggleShuffle);
 
   $("btn-fp-repeat").addEventListener("click", () => {
     const order = ["off", "all", "one"];
@@ -1873,9 +1890,7 @@
     try {
       await triggerDownload(song);
       song.is_downloaded = true;
-      const dlBtn = $("btn-player-download");
-      dlBtn.classList.add("dl-done");
-      dlBtn.innerHTML = ICONS.check;
+      setPlayerDownloadState("done");
     } catch (e) {
       showToast(`Download failed: ${e}`, true);
     }
@@ -1929,24 +1944,21 @@
   $("btn-fp-like").addEventListener("click", toggleCurrentLike);
   $("btn-fp-like-full").addEventListener("click", toggleCurrentLike);
 
-  $("btn-player-download").addEventListener("click", async () => {
+  async function handlePlayerDownload() {
     if (!state.currentSong) return;
-    const btn = $("btn-player-download");
-    if (btn.classList.contains("spinning")) return;
-    btn.classList.add("spinning");
-    btn.innerHTML = ICONS.spinner;
+    if ($("btn-player-download")?.classList.contains("spinning")) return;
+    setPlayerDownloadState("spinning");
     try {
       await triggerDownload(state.currentSong);
       state.currentSong.is_downloaded = true;
-      btn.classList.remove("spinning");
-      btn.classList.add("dl-done");
-      btn.innerHTML = ICONS.check;
+      setPlayerDownloadState("done");
     } catch (e) {
-      btn.classList.remove("spinning");
-      btn.innerHTML = ICONS.download;
+      setPlayerDownloadState("idle");
       showToast(`Download failed: ${e}`, true);
     }
-  });
+  }
+  $("btn-player-download").addEventListener("click", handlePlayerDownload);
+  $("btn-player-download-half").addEventListener("click", handlePlayerDownload);
 
   $("btn-fp-mint").addEventListener("click", async () => {
     window.KiwiPoToken.reset();
@@ -1961,6 +1973,7 @@
     requestAnimationFrame(() => setPlayerSnap("half"));
   });
   $("btn-close-player").addEventListener("click", () => $("full-player").classList.add("hidden"));
+  $("btn-close-player-half").addEventListener("click", () => $("full-player").classList.add("hidden"));
   $("btn-fp-collapse").addEventListener("click", () => {
     if (state.playerSnap === "full") setPlayerSnap("half");
     else $("full-player").classList.add("hidden");

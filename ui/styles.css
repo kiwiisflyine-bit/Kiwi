@@ -1362,18 +1362,27 @@ input, textarea, select {
 
 /* Half vs Full Header Switching */
 .fp-full-header {
-  display: none;
+  display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
   margin-bottom: 10px;
+  min-height: 30px;
 }
 
-.fp-overlay[data-snap="full"] .fp-full-header {
+.fp-full-only-actions {
+  display: none;
+}
+
+.fp-overlay[data-snap="full"] .fp-full-only-actions {
   display: flex;
 }
 
-.fp-overlay[data-snap="full"] .fp-half-only-btn {
+.fp-half-only-btns {
+  display: flex;
+}
+
+.fp-overlay[data-snap="full"] .fp-half-only-btns {
   display: none;
 }
 
@@ -1531,32 +1540,27 @@ input, textarea, select {
   text-overflow: ellipsis;
 }
 
-/* Dynamic Middle Area: Lyrics (Full) vs Waveform Seekbar + Transport (Half) */
-.fp-dynamic-slot {
-  flex-shrink: 0;
-  margin: 14px 0 10px;
-}
-
-/* Animated 2-line Sliding Lyrics (prev on line 1 faded, current on line 2 bright) */
+/* Animated 2-line Sliding Lyrics (shown in BOTH Half & Full mode) */
 .fp-lyrics {
-  display: none;
-  padding: 2px 0;
+  display: block;
+  margin: 14px 0 12px;
+  padding: 0;
 }
 
 .fp-lyric-viewport {
   position: relative;
-  height: 52px;
+  height: 42px;
   overflow: hidden;
   -webkit-mask-image: linear-gradient(
     to bottom,
     transparent 0%,
-    #000 10px,
+    #000 8px,
     #000 100%
   );
   mask-image: linear-gradient(
     to bottom,
     transparent 0%,
-    #000 10px,
+    #000 8px,
     #000 100%
   );
 }
@@ -1565,7 +1569,7 @@ input, textarea, select {
   display: flex;
   flex-direction: column;
   justify-content: flex-end;
-  gap: 6px;
+  gap: 4px;
   height: 100%;
   will-change: transform, opacity;
 }
@@ -1577,7 +1581,7 @@ input, textarea, select {
 @keyframes lyricSlideUp {
   0% {
     opacity: 0.45;
-    transform: translateY(20px);
+    transform: translateY(16px);
   }
   100% {
     opacity: 1;
@@ -1589,28 +1593,24 @@ input, textarea, select {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  line-height: 1.32;
+  line-height: 1.3;
 }
 
 .fp-lyric-line.prev {
-  font-size: 13.5px;
+  font-size: 12px;
   font-weight: 500;
-  color: rgba(255, 255, 255, 0.4);
+  color: rgba(255, 255, 255, 0.42);
 }
 
 .fp-lyric-line.curr {
-  font-size: 16.5px;
-  font-weight: 680;
+  font-size: 13.5px;
+  font-weight: 650;
   color: #ffffff;
 }
 
 .fp-half-controls {
   display: block;
-}
-
-.fp-overlay[data-snap="full"] .fp-lyrics {
-  display: block;
-  animation: viewEnter 0.25s var(--ease-spring) both;
+  margin-top: 16px;
 }
 
 .fp-overlay[data-snap="full"] .fp-half-controls {
@@ -1618,7 +1618,7 @@ input, textarea, select {
 }
 
 .fp-scrubber {
-  margin-bottom: 12px;
+  margin-bottom: 16px;
 }
 
 /* Interactive 100-bar Thin High-Contrast Waveform SeekBar */
@@ -1666,8 +1666,14 @@ input, textarea, select {
 .fp-controls {
   display: flex;
   align-items: center;
-  justify-content: center;
-  gap: 32px;
+  justify-content: space-between;
+  padding: 0 8px;
+}
+
+.fp-side-ctrl {
+  width: 42px;
+  height: 42px;
+  color: rgba(255, 255, 255, 0.78);
 }
 
 .fp-ctrl-btn {
@@ -1719,18 +1725,18 @@ input, textarea, select {
   filter: brightness(0.9);
 }
 
-/* Borderless 5-icon Bottom Dock */
+/* Borderless 5-icon Bottom Dock (Full mode only) */
 .fp-action-row {
+  display: none;
   flex-shrink: 0;
-  display: grid;
   grid-template-columns: repeat(5, 1fr);
   gap: 6px;
-  margin-top: 2px;
-  margin-bottom: 2px;
+  margin-top: 6px;
+  margin-bottom: 14px;
 }
 
 .fp-overlay[data-snap="full"] .fp-action-row {
-  margin-bottom: 14px;
+  display: grid;
 }
 
 .fp-dock-btn {
@@ -2119,19 +2125,20 @@ input, textarea, select {
 }
 
 .fp-album-title {
-  font-size: 15.5px;
-  font-weight: 740;
+  font-size: 13.5px;
+  font-weight: 650;
+  line-height: 1.28;
   color: #ffffff;
-  letter-spacing: -0.015em;
+  letter-spacing: -0.01em;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
 .fp-album-artist {
-  font-size: 12.5px;
-  color: rgba(255, 255, 255, 0.65);
-  margin-top: 3px;
+  font-size: 11.5px;
+  color: rgba(255, 255, 255, 0.62);
+  margin-top: 2px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
