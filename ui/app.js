@@ -120,7 +120,157 @@
     document.querySelectorAll("#theme-switcher .seg-btn").forEach((b) => {
       b.classList.toggle("active", b.dataset.themeChoice === state.themePref);
     });
+    if (typeof drawSquiggle === "function") drawSquiggle();
   }
+
+  // ---- Experimental Preferences (persisted in localStorage) ----
+  const EXP_DEFAULTS = {
+    fullPlayBtn: true,
+    fpTheme: "blur",   // "blur" | "app"
+    blurPx: 22,        // 4..44 px
+    blurAlpha: 55,     // 15..90 % transparency (higher = more see-through)
+    sqSpeed: 4.4,      // 0.5..10
+    sqWaveLen: 28,     // 14..56 px
+    sqHeight: 4.2,     // 1.2..8.0 px
+  };
+
+  function loadExp() {
+    try {
+      const saved = JSON.parse(localStorage.getItem("kiwi-exp") || "{}");
+      return Object.assign({}, EXP_DEFAULTS, saved && typeof saved === "object" ? saved : {});
+    } catch (_) {
+      return Object.assign({}, EXP_DEFAULTS);
+    }
+  }
+
+  const exp = loadExp();
+
+  function saveExp() {
+    try {
+      localStorage.setItem("kiwi-exp", JSON.stringify(exp));
+    } catch (_) {}
+  }
+
+  function isFpLight() {
+    return exp.fpTheme === "app" && document.documentElement.dataset.theme === "light";
+  }
+
+  function applyExpSettings() {
+    const overlay = $("full-player");
+    const more = $("fp-more-modal");
+    if (overlay) {
+      overlay.dataset.fpTheme = exp.fpTheme === "app" ? "app" : "blur";
+      overlay.dataset.fullPlay = exp.fullPlayBtn ? "true" : "false";
+      // Safe blur cap on Android WebView to avoid compositor tile artifacts.
+      const isAndroid = /android/i.test(navigator.userAgent || "");
+      const safeBlur = isAndroid ? Math.min(28, Number(exp.blurPx) || 22) : (Number(exp.blurPx) || 22);
+      const tintAlpha = Math.max(0.08, Math.min(0.88, 1 - (Number(exp.blurAlpha) || 55) / 100));
+      overlay.style.setProperty("--fp-blur-px", `${safeBlur}px`);
+      overlay.style.setProperty("--fp-grad-top", Math.min(0.9, tintAlpha * 0.65).toFixed(2));
+      overlay.style.setProperty("--fp-grad-mid", Math.min(0.94, tintAlpha * 1.15).toFixed(2));
+      overlay.style.setProperty("--fp-grad-bot", Math.min(0.97, tintAlpha * 1.48).toFixed(2));
+    }
+    if (more) {
+      more.dataset.fpTheme = exp.fpTheme === "app" ? "app" : "blur";
+    }
+
+    // Sync controls inside Settings > Experimental
+    const toggle = $("exp-full-play");
+    if (toggle) toggle.checked = !!exp.fullPlayBtn;
+    document.querySelectorAll("#exp-fp-theme-switcher .seg-btn").forEach((b) => {
+      b.classList.toggle("active", b.dataset.fpTheme === exp.fpTheme);
+    });
+    const blurBox = $("exp-blur-controls");
+    if (blurBox) blurBox.classList.toggle("hidden", exp.fpTheme === "app");
+
+    const bindVal = (id, val, suffix) => {
+      const inp = $(id);
+      if (inp) inp.value = String(val);
+      const lbl = $(`${id}-val`);
+      if (lbl) lbl.textContent = `${val}${suffix}`;
+    };
+    bindVal("exp-blur-px", exp.blurPx, "px");
+    bindVal("exp-blur-alpha", exp.blurAlpha, "%");
+    bindVal("exp-sq-speed", exp.sqSpeed, "");
+    bindVal("exp-sq-wave", exp.sqWaveLen, "px");
+    bindVal("exp-sq-height", exp.sqHeight, "px");
+
+    if (typeof drawSquiggle === "function") drawSquiggle();
+    if (typeof syncAllMarquees === "function") syncAllMarquees();
+  }
+
+  function setupExperimentalSettings() {
+    const toggle = $("exp-full-play");
+    if (toggle) {
+      toggle.addEventListener("change", () => {
+        exp.fullPlayBtn = !!toggle.checked;
+        saveExp();
+        applyExpSettings();
+      });
+    }
+    document.querySelectorAll("#exp-fp-theme-switcher .seg-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        exp.fpTheme = btn.dataset.fpTheme === "app" ? "app" : "blur";
+        saveExp();
+        applyExpSettings();
+      });
+    });
+
+    const wireRange = (id, key, suffix, isFloat = false) => {
+      const inp = $(id);
+      if (!inp) return;
+      inp.addEventListener("input", () => {
+        const v = isFloat ? parseFloat(inp.value) : parseInt(inp.value, 10);
+        if (!Number.isFinite(v)) return;
+        exp[key] = v;
+        const lbl = $(`${id}-val`);
+        if (lbl) lbl.textContent = `${v}${suffix}`;
+        saveExp();
+        applyExpSettings();
+        if (key.startsWith("sq")) ensureSquiggleAnim();
+      });
+    };
+    wireRange("exp-blur-px", "blurPx", "px", false);
+    wireRange("exp-blur-alpha", "blurAlpha", "%", false);
+    wireRange("exp-sq-speed", "sqSpeed", "", true);
+    wireRange("exp-sq-wave", "sqWaveLen", "px", false);
+    wireRange("exp-sq-height", "sqHeight", "px", true);
+  }
+
+  // ---- Gentle Marquee with Fading Edges (activates ONLY when text overflows) ----
+  function syncMarquee(wrapId, textId, text) {
+    const wrap = $(wrapId);
+    const span = $(textId);
+    if (!wrap || !span) return;
+    if (typeof text === "string") {
+      span.textContent = text;
+    }
+    wrap.classList.remove("is-marquee");
+    wrap.style.removeProperty("--marquee-dist");
+    wrap.style.removeProperty("--marquee-dur");
+    // Measure after layout
+    requestAnimationFrame(() => {
+      const wrapW = wrap.clientWidth;
+      const textW = span.scrollWidth;
+      const overflow = textW - wrapW;
+      if (wrapW > 0 && overflow > 6) {
+        const dist = overflow + 18;
+        const dur = Math.max(7, Math.min(20, dist / 26 + 4.5));
+        wrap.style.setProperty("--marquee-dist", `${-dist}px`);
+        wrap.style.setProperty("--marquee-dur", `${dur.toFixed(1)}s`);
+        wrap.classList.add("is-marquee");
+      }
+    });
+  }
+
+  function syncAllMarquees() {
+    syncMarquee("mini-title-wrap", "mini-title");
+    syncMarquee("fp-title-wrap", "fp-title");
+  }
+
+  window.addEventListener("resize", () => {
+    syncAllMarquees();
+  });
 
   if (lightMedia && lightMedia.addEventListener) {
     lightMedia.addEventListener("change", () => {
@@ -179,12 +329,16 @@
     const thumbX = padX + usableW * (pct / 100);
     wrap.setAttribute("aria-valuenow", String(Math.round(pct)));
 
+    const lightFp = isFpLight();
+    const activeStroke = lightFp ? "#101311" : "#ffffff";
+    const trackStroke = lightFp ? "rgba(16, 19, 17, 0.22)" : "rgba(255, 255, 255, 0.28)";
+
     // Unplayed portion: single straight line
     if (thumbX < w - padX) {
       ctx.beginPath();
       ctx.moveTo(thumbX, cy);
       ctx.lineTo(w - padX, cy);
-      ctx.strokeStyle = "rgba(255, 255, 255, 0.28)";
+      ctx.strokeStyle = trackStroke;
       ctx.lineWidth = 3;
       ctx.lineCap = "round";
       ctx.stroke();
@@ -192,7 +346,8 @@
 
     // Played portion: continuously animating sine wave (flattens smoothly when paused)
     if (thumbX > padX) {
-      const freq = (Math.PI * 2) / 28;
+      const waveLen = Math.max(12, Number(exp.sqWaveLen) || 28);
+      const freq = (Math.PI * 2) / waveLen;
       const amp = seekState.amp;
       ctx.beginPath();
       if (amp < 0.08) {
@@ -215,7 +370,7 @@
         }
         ctx.lineTo(thumbX, cy);
       }
-      ctx.strokeStyle = "#ffffff";
+      ctx.strokeStyle = activeStroke;
       ctx.lineWidth = 3;
       ctx.lineCap = "round";
       ctx.lineJoin = "round";
@@ -226,8 +381,8 @@
     ctx.save();
     ctx.beginPath();
     ctx.arc(thumbX, cy, seekState.scrubbing ? 7.5 : 5.8, 0, Math.PI * 2);
-    ctx.fillStyle = "#ffffff";
-    ctx.shadowColor = "rgba(0, 0, 0, 0.42)";
+    ctx.fillStyle = activeStroke;
+    ctx.shadowColor = lightFp ? "rgba(0, 0, 0, 0.18)" : "rgba(0, 0, 0, 0.42)";
     ctx.shadowBlur = 5;
     ctx.fill();
     ctx.restore();
@@ -248,14 +403,15 @@
     seekState.lastTs = ts;
 
     const playing = !audio.paused && !audio.ended && !!audio.src;
-    const targetAmp = playing ? 4.2 : 0;
+    const targetAmp = playing ? Math.max(0.8, Math.min(9, Number(exp.sqHeight) || 4.2)) : 0;
     const lerp = 1 - Math.exp(-dt * 9);
     seekState.amp += (targetAmp - seekState.amp) * lerp;
     if (Math.abs(targetAmp - seekState.amp) < 0.04) seekState.amp = targetAmp;
 
     if (playing) {
       // Negative phase advance moves crests left-to-right ahead in the seekbar.
-      seekState.phase -= dt * 4.4;
+      const speed = Math.max(0.4, Math.min(12, Number(exp.sqSpeed) || 4.4));
+      seekState.phase -= dt * speed;
       if (seekState.phase < -Math.PI * 200) seekState.phase += Math.PI * 200;
       if (!state.isSeeking) {
         const dur = effectiveDuration();
@@ -1220,7 +1376,7 @@
     if (!lines.length) {
       lastLyricIdx = -1;
       prevEl.innerHTML = "&nbsp;";
-      currEl.textContent = "Lyrics space ready for this track";
+      currEl.innerHTML = `<span class="lyric-dots" aria-label="Lyrics waiting"><span></span><span></span><span></span></span>`;
       track.classList.remove("sliding");
       return;
     }
@@ -1353,8 +1509,9 @@
         art: $("fp-art"),
         stageDim: $("fp-stage-dim"),
         topMore: $("btn-fp-more"),
-        fullHeaderBtns: document.querySelector(".fp-full-only-actions"),
-        halfTitleBtns: document.querySelector(".fp-half-only-btns"),
+        swapHalf: $("btn-close-player-half"),
+        swapFull: $("btn-fp-more-full"),
+        fullPlayBtn: $("btn-fp-play-full"),
         halfControls: $("fp-half-controls"),
         fullDock: $("fp-action-row"),
         expanded: $("fp-expanded-body"),
@@ -1400,21 +1557,26 @@
       els.topMore.style.opacity = halfAlpha.toFixed(3);
       els.topMore.style.transform = `scale(${(1 - halfSlide * 0.14).toFixed(3)})`;
     }
-    if (els.halfTitleBtns) {
-      els.halfTitleBtns.style.opacity = halfAlpha.toFixed(3);
-      els.halfTitleBtns.style.transform = `translate3d(0, calc(-50% - ${(halfSlide * 8).toFixed(1)}px), 0) scale(${(1 - halfSlide * 0.1).toFixed(3)})`;
+    // Header swap slot: Cross (Half) fades out -> More/Details (Full) fades in; Heart stays anchored right beside it!
+    if (els.swapHalf) {
+      els.swapHalf.style.opacity = halfAlpha.toFixed(3);
+      els.swapHalf.style.transform = `scale(${(1 - halfSlide * 0.16).toFixed(3)})`;
     }
     if (els.halfControls) {
       els.halfControls.style.opacity = halfAlpha.toFixed(3);
       els.halfControls.style.transform = `translate3d(0, ${(halfSlide * 26).toFixed(1)}px, 0) scale(${(1 - halfSlide * 0.04).toFixed(3)})`;
     }
 
-    // Full-mode header actions & 5-icon dock fade smoothly IN past halfway (0.44 -> 0.92)
+    // Full-mode More button, optional Play/Pause button & 5-icon dock fade smoothly IN past halfway (0.44 -> 0.92)
     const fullAlpha = smoothstep(0.44, 0.92, p);
     const fullLift = 1 - fullAlpha;
-    if (els.fullHeaderBtns) {
-      els.fullHeaderBtns.style.opacity = fullAlpha.toFixed(3);
-      els.fullHeaderBtns.style.transform = `translate3d(0, ${(fullLift * 10).toFixed(1)}px, 0) scale(${(0.9 + fullAlpha * 0.1).toFixed(3)})`;
+    if (els.swapFull) {
+      els.swapFull.style.opacity = fullAlpha.toFixed(3);
+      els.swapFull.style.transform = `scale(${(0.84 + fullAlpha * 0.16).toFixed(3)})`;
+    }
+    if (els.fullPlayBtn) {
+      els.fullPlayBtn.style.opacity = fullAlpha.toFixed(3);
+      els.fullPlayBtn.style.transform = `scale(${(0.82 + fullAlpha * 0.18).toFixed(3)})`;
     }
     if (els.fullDock) {
       els.fullDock.style.opacity = fullAlpha.toFixed(3);
@@ -1481,6 +1643,7 @@
       els.overlay.dataset.snap = next;
       applyPlayerOffset(target);
       if (next === "full") updateSlidingLyrics(seekState.progressPct || 0);
+      syncAllMarquees();
       ensureSquiggleAnim();
       return;
     }
@@ -1491,6 +1654,7 @@
     const dur = Math.round(410 * Math.pow(distRatio, 0.55) - speedBoost * 0.45);
     animatePlayerTo(target, opts.duration || dur, () => {
       if (next === "full") updateSlidingLyrics(seekState.progressPct || 0);
+      syncAllMarquees();
       ensureSquiggleAnim();
     });
   }
@@ -1502,11 +1666,15 @@
     els.overlay.classList.remove("closing", "is-dragging");
     els.overlay.dataset.snap = "half";
     state.playerSnap = "half";
-    if (els.scroller) els.scroller.scrollTop = 0;
+    if (els.scroller) {
+      els.scroller.scrollTop = 0;
+      els.scroller.classList.remove("is-scrolled");
+    }
     fpMotion.maxOffset = computeHalfOffsetY();
     fpMotion.dismissOffset = computeDismissOffsetY();
     applyPlayerOffset(fpMotion.dismissOffset);
     els.overlay.classList.remove("hidden");
+    syncAllMarquees();
     ensureSquiggleAnim();
     requestAnimationFrame(() => {
       animatePlayerTo(fpMotion.maxOffset, 390);
@@ -1559,7 +1727,7 @@
 
     const canStartFrom = (target) => {
       if (!target) return false;
-      if (target.closest("input, .fp-squiggle, .fp-queue-row, .fp-album-card, .fp-bare-btn, .fp-dock-btn, .fp-ctrl-btn, .fp-play-circle, .fp-link-btn")) {
+      if (target.closest("input, .fp-squiggle, .fp-queue-row, .fp-album-card, .fp-bare-btn, .fp-full-play-btn, .fp-dock-btn, .fp-ctrl-btn, .fp-play-circle, .fp-link-btn")) {
         return false;
       }
       if (target.closest(".fp-scroll-area") && state.playerSnap === "full" && scroller && scroller.scrollTop > 2) {
@@ -1739,9 +1907,9 @@
     }
 
     $("mini-player").classList.remove("hidden");
-    $("mini-title").textContent = song.title;
+    syncMarquee("mini-title-wrap", "mini-title", song.title);
     $("mini-artist").textContent = isRetry || excludedClients.length ? "Retrying stream..." : "Loading...";
-    $("fp-title").textContent = song.title;
+    syncMarquee("fp-title-wrap", "fp-title", song.title);
     $("fp-artist").textContent = song.artist;
     updatePlayerArtwork(song.thumbnail_url);
     updateLikeIcons(song.is_liked);
@@ -1896,13 +2064,15 @@
     const icon = paused ? ICONS.play : ICONS.pause;
     $("btn-mini-play").innerHTML = icon;
     $("btn-fp-play").innerHTML = icon;
+    const fullBtn = $("btn-fp-play-full");
+    if (fullBtn) fullBtn.innerHTML = icon;
     $("fp-art").classList.toggle("paused", paused);
     ensureSquiggleAnim();
   }
 
   function updateLikeIcons(liked) {
     const icon = liked ? ICONS.heartFilled : ICONS.heartOutline;
-    ["btn-mini-like", "btn-fp-like", "btn-fp-like-full"].forEach((id) => {
+    ["btn-mini-like", "btn-fp-like"].forEach((id) => {
       const el = $(id);
       if (el) {
         el.innerHTML = icon;
@@ -1950,6 +2120,7 @@
     togglePlay();
   });
   $("btn-fp-play").addEventListener("click", togglePlay);
+  $("btn-fp-play-full").addEventListener("click", togglePlay);
 
   function playNextTrack() {
     if (!state.queue.length) return;
@@ -2172,7 +2343,6 @@
     toggleCurrentLike();
   });
   $("btn-fp-like").addEventListener("click", toggleCurrentLike);
-  $("btn-fp-like-full").addEventListener("click", toggleCurrentLike);
 
   async function handlePlayerDownload() {
     if (!state.currentSong) return;
@@ -2331,9 +2501,31 @@
     });
   }
 
+  // Dynamic edge-fade tracking: show top/left fades only when actually scrolled.
+  function setupScrollFadeTracking() {
+    const scroller = $("fp-scroll-area");
+    if (scroller) {
+      scroller.addEventListener("scroll", () => {
+        scroller.classList.toggle("is-scrolled", scroller.scrollTop > 4);
+      }, { passive: true });
+    }
+    const qRow = $("fp-queue-row");
+    if (qRow) {
+      const wrap = qRow.closest(".fp-queue-fade-wrap");
+      const update = () => {
+        if (wrap) wrap.classList.toggle("is-scrolled-x", qRow.scrollLeft > 4);
+      };
+      qRow.addEventListener("scroll", update, { passive: true });
+      update();
+    }
+  }
+
   // ---- Boot ----
   (async function init() {
     applyTheme(state.themePref);
+    applyExpSettings();
+    setupExperimentalSettings();
+    setupScrollFadeTracking();
     setupPlayerDrag();
     setupSquiggleSeek();
     await refreshSessionStatus();

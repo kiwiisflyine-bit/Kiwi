@@ -157,7 +157,9 @@
       <div class="mini-info" id="mini-expand">
         <img id="mini-art" class="mini-art" src="" alt="" />
         <div class="mini-text">
-          <div id="mini-title" class="song-title">Nothing playing</div>
+          <div id="mini-title-wrap" class="marquee song-title">
+            <span id="mini-title" class="marquee-text">Nothing playing</span>
+          </div>
           <div id="mini-artist" class="song-sub"></div>
         </div>
       </div>
@@ -248,18 +250,26 @@
 
         <!-- Unified Scroll Area: Song mix + Title/Artist + Lyrics + Squiggle/Controls + Queue + Albums -->
         <div class="fp-scroll-area" id="fp-scroll-area">
-          <!-- Header row: Song mix shown in BOTH Half & Full; More + Heart shown in Full mode only -->
+          <!-- Header row: Song mix left; Cross (Half) / More (Full) swaps cleanly while Heart stays in place -->
           <div class="fp-full-header" id="fp-full-header">
             <span id="fp-full-badge" class="mix-pill">Song mix</span>
-            <div class="fp-pill-actions fp-full-only-actions">
-              <button type="button" id="btn-fp-more-full" class="fp-bare-btn" title="More options" aria-label="More options">
-                <svg class="ico" viewBox="0 0 24 24" fill="currentColor">
-                  <circle cx="5" cy="12" r="2" />
-                  <circle cx="12" cy="12" r="2" />
-                  <circle cx="19" cy="12" r="2" />
-                </svg>
-              </button>
-              <button type="button" id="btn-fp-like-full" class="fp-bare-btn fp-heart-btn" aria-label="Like Track">
+            <div class="fp-pill-actions fp-header-actions">
+              <div class="fp-swap-slot">
+                <button type="button" id="btn-close-player-half" class="fp-bare-btn fp-swap-half" title="Close" aria-label="Close Player">
+                  <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round">
+                    <line x1="18" y1="6" x2="6" y2="18" />
+                    <line x1="6" y1="6" x2="18" y2="18" />
+                  </svg>
+                </button>
+                <button type="button" id="btn-fp-more-full" class="fp-bare-btn fp-swap-full" title="More options" aria-label="More options">
+                  <svg class="ico" viewBox="0 0 24 24" fill="currentColor">
+                    <circle cx="5" cy="12" r="2" />
+                    <circle cx="12" cy="12" r="2" />
+                    <circle cx="19" cy="12" r="2" />
+                  </svg>
+                </button>
+              </div>
+              <button type="button" id="btn-fp-like" class="fp-bare-btn fp-heart-btn" aria-label="Like Track">
                 <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                   <path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78L12 21.23l8.84-8.84a5.5 5.5 0 0 0 0-7.78z" />
                 </svg>
@@ -267,33 +277,31 @@
             </div>
           </div>
 
-          <!-- Title + Cross & Heart (Cross + Heart shown next to title in Half mode only) & Artist -->
+          <!-- Title (with gentle marquee) & Artist + optional Full-mode Play/Pause button -->
           <div class="fp-meta">
-            <div class="fp-title-row">
-              <div id="fp-title" class="fp-title">SONG NAME</div>
-              <div class="fp-pill-actions fp-half-only-btns">
-                <button type="button" id="btn-close-player-half" class="fp-bare-btn" title="Close" aria-label="Close Player">
-                  <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round">
-                    <line x1="18" y1="6" x2="6" y2="18" />
-                    <line x1="6" y1="6" x2="18" y2="18" />
-                  </svg>
-                </button>
-                <button type="button" id="btn-fp-like" class="fp-bare-btn fp-heart-btn" aria-label="Like Track">
-                  <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                    <path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78L12 21.23l8.84-8.84a5.5 5.5 0 0 0 0-7.78z" />
-                  </svg>
-                </button>
+            <div class="fp-meta-row">
+              <div class="fp-meta-main">
+                <div id="fp-title-wrap" class="marquee fp-title">
+                  <span id="fp-title" class="marquee-text">SONG NAME</span>
+                </div>
+                <div id="fp-artist" class="fp-artist">Artist Name</div>
               </div>
+              <button type="button" id="btn-fp-play-full" class="fp-full-play-btn" aria-label="Play or Pause">
+                <svg class="ico" viewBox="0 0 24 24" fill="currentColor">
+                  <path d="M8 5v14l11-7z" />
+                </svg>
+              </button>
             </div>
-            <div id="fp-artist" class="fp-artist">Artist Name</div>
           </div>
 
-          <!-- 2-line Sliding Lyrics (shown in BOTH Half and Full mode) -->
+          <!-- 2-line Sliding Lyrics (shows 3-dot animation while loading/unavailable) -->
           <div id="fp-lyrics" class="fp-lyrics">
             <div class="fp-lyric-viewport">
               <div class="fp-lyric-track" id="fp-lyric-track">
                 <div class="fp-lyric-line prev" id="fp-lyric-prev">&nbsp;</div>
-                <div class="fp-lyric-line curr" id="fp-lyric-curr">Lyrics space ready for this track</div>
+                <div class="fp-lyric-line curr" id="fp-lyric-curr">
+                  <span class="lyric-dots" aria-label="Lyrics waiting"><span></span><span></span><span></span></span>
+                </div>
               </div>
             </div>
           </div>
@@ -531,6 +539,76 @@
           <button type="button" class="seg-btn" data-theme-choice="system">System</button>
           <button type="button" class="seg-btn" data-theme-choice="dark">Dark</button>
           <button type="button" class="seg-btn" data-theme-choice="light">Light</button>
+        </div>
+      </div>
+
+      <!-- Experimental -->
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <div class="card-title">Experimental</div>
+            <div class="card-sub">Customize the player window, controls, and squiggly seekbar.</div>
+          </div>
+          <span class="badge">Beta</span>
+        </div>
+
+        <label class="toggle-row">
+          <span class="toggle-label">
+            <span class="toggle-title">Play / Pause button in Full window</span>
+            <span class="toggle-sub">Shows a compact button next to the song title</span>
+          </span>
+          <input type="checkbox" id="exp-full-play" class="switch-input" checked />
+          <span class="switch-track" aria-hidden="true"></span>
+        </label>
+
+        <div class="exp-group">
+          <div class="exp-group-label">Player Window Theme</div>
+          <div class="segmented seg-2" id="exp-fp-theme-switcher">
+            <button type="button" class="seg-btn" data-fp-theme="blur">Blur</button>
+            <button type="button" class="seg-btn" data-fp-theme="app">Match App</button>
+          </div>
+        </div>
+
+        <div id="exp-blur-controls" class="exp-group">
+          <label class="slider-field">
+            <span class="slider-head">
+              <span>Blur intensity</span>
+              <span id="exp-blur-px-val" class="slider-val">22px</span>
+            </span>
+            <input type="range" id="exp-blur-px" class="exp-range" min="4" max="44" step="1" value="22" />
+          </label>
+          <label class="slider-field">
+            <span class="slider-head">
+              <span>Transparency</span>
+              <span id="exp-blur-alpha-val" class="slider-val">55%</span>
+            </span>
+            <input type="range" id="exp-blur-alpha" class="exp-range" min="15" max="90" step="1" value="55" />
+          </label>
+        </div>
+
+        <div class="exp-group">
+          <div class="exp-group-label">Squiggly Seekbar</div>
+          <label class="slider-field">
+            <span class="slider-head">
+              <span>Speed</span>
+              <span id="exp-sq-speed-val" class="slider-val">4.4</span>
+            </span>
+            <input type="range" id="exp-sq-speed" class="exp-range" min="0.5" max="10" step="0.1" value="4.4" />
+          </label>
+          <label class="slider-field">
+            <span class="slider-head">
+              <span>Wave length</span>
+              <span id="exp-sq-wave-val" class="slider-val">28px</span>
+            </span>
+            <input type="range" id="exp-sq-wave" class="exp-range" min="14" max="56" step="1" value="28" />
+          </label>
+          <label class="slider-field">
+            <span class="slider-head">
+              <span>Wave height</span>
+              <span id="exp-sq-height-val" class="slider-val">4.2px</span>
+            </span>
+            <input type="range" id="exp-sq-height" class="exp-range" min="1.2" max="8.0" step="0.1" value="4.2" />
+          </label>
         </div>
       </div>
 
