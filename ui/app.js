@@ -137,196 +137,165 @@
     btn.addEventListener("click", () => applyTheme(btn.dataset.themeChoice));
   });
 
-  const WF_BARS = 100;
-
-  const wfState = {
-    videoId: null,
-    peaks: new Array(WF_BARS).fill(0.14),
-    saved: false,
+  // ---- Android-style Squiggly SeekBar (sine wave played + straight line unplayed) ----
+  const seekState = {
     progressPct: 0,
-    barsEl: [],
-    abortCtrl: null,
+    phase: 0,
+    amp: 0,
+    scrubbing: false,
+    rafId: 0,
+    lastTs: 0,
+    width: 0,
+    height: 0,
+    dpr: 1,
   };
 
-  function hashSeed(str) {
-    let h = 2166136261;
-    for (let i = 0; i < (str || "").length; i++) {
-      h ^= str.charCodeAt(i);
-      h = Math.imul(h, 16777619);
+  function drawSquiggle() {
+    const wrap = $("fp-squiggle");
+    const canvas = $("fp-squiggle-canvas");
+    if (!wrap || !canvas) return;
+
+    const rect = wrap.getBoundingClientRect();
+    const w = Math.max(1, Math.round(rect.width));
+    const h = Math.max(1, Math.round(rect.height));
+    const dpr = Math.min(window.devicePixelRatio || 1, 3);
+    if (seekState.width !== w || seekState.height !== h || seekState.dpr !== dpr) {
+      seekState.width = w;
+      seekState.height = h;
+      seekState.dpr = dpr;
+      canvas.width = Math.round(w * dpr);
+      canvas.height = Math.round(h * dpr);
     }
-    return (h >>> 0) / 4294967295;
-  }
 
-  // Amplify quiet vs loud differences so the waveform has sharp, energetic shifts.
-  function amplifyDynamicContrast(raw) {
-    if (!raw || !raw.length) return new Array(WF_BARS).fill(0.14);
-    const sorted = raw.slice().sort((a, b) => a - b);
-    const pLow = sorted[Math.floor(sorted.length * 0.08)] || 0;
-    const pHigh = sorted[Math.floor(sorted.length * 0.98)] || 1;
-    const span = Math.max(0.0001, pHigh - pLow);
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
 
-    const out = raw.map((v, i) => {
-      const lin = Math.max(0, Math.min(1, (v - pLow) / span));
-      // Steep power curve creates deep valleys and crisp tall spikes.
-      let shaped = Math.pow(lin, 1.9);
-      // Local transient boost against neighbors.
-      const prev = raw[Math.max(0, i - 1)];
-      const next = raw[Math.min(raw.length - 1, i + 1)];
-      const neighbor = (prev + next) * 0.5;
-      if (v > neighbor * 1.06) {
-        shaped = Math.min(1, shaped * 1.18 + 0.06);
-      } else if (v < neighbor * 0.94) {
-        shaped = Math.max(0.12, shaped * 0.72);
-      }
-      return Math.max(0.12, Math.min(1.0, shaped));
-    });
-    return out;
-  }
+    const padX = 8;
+    const cy = h / 2;
+    const usableW = Math.max(1, w - padX * 2);
+    const pct = clamp(seekState.progressPct || 0, 0, 100);
+    const thumbX = padX + usableW * (pct / 100);
+    wrap.setAttribute("aria-valuenow", String(Math.round(pct)));
 
-  function buildEnergeticFallback(videoId) {
-    let s = Math.floor(hashSeed(videoId || "kiwi") * 0xffffffff) || 1234567;
-    const nextRand = () => {
-      s ^= s << 13;
-      s ^= s >>> 17;
-      s ^= s << 5;
-      return ((s >>> 0) / 4294967295);
-    };
-    const raw = [];
-    for (let i = 0; i < WF_BARS; i++) {
-      const t = i / WF_BARS;
-      const section = (t > 0.14 && t < 0.36) || (t > 0.48 && t < 0.80) ? 1.0 : 0.42;
-      const spike = nextRand();
-      const beat = i % 3 === 0 ? 1.15 : i % 2 === 0 ? 0.58 : 0.85;
-      raw.push(section * (0.2 + 0.8 * Math.pow(spike, 1.6)) * beat);
+    // Unplayed portion: single straight line
+    if (thumbX < w - padX) {
+      ctx.beginPath();
+      ctx.moveTo(thumbX, cy);
+      ctx.lineTo(w - padX, cy);
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.28)";
+      ctx.lineWidth = 3;
+      ctx.lineCap = "round";
+      ctx.stroke();
     }
-    return amplifyDynamicContrast(raw);
-  }
 
-  function initWaveformBars() {
-    const el = $("fp-waveform");
-    if (!el || wfState.barsEl.length === WF_BARS) return;
-    el.innerHTML = "";
-    wfState.barsEl = [];
-    for (let i = 0; i < WF_BARS; i++) {
-      const b = document.createElement("span");
-      b.className = "wf-bar";
-      b.style.height = "12%";
-      el.appendChild(b);
-      wfState.barsEl.push(b);
-    }
-  }
-
-  function renderWaveform(pct = wfState.progressPct) {
-    wfState.progressPct = Math.max(0, Math.min(100, pct || 0));
-    const el = $("fp-waveform");
-    if (!el) return;
-    if (wfState.barsEl.length !== WF_BARS) initWaveformBars();
-    const playedCount = Math.round((wfState.progressPct / 100) * WF_BARS);
-    el.setAttribute("aria-valuenow", String(Math.round(wfState.progressPct)));
-    for (let i = 0; i < WF_BARS; i++) {
-      const bar = wfState.barsEl[i];
-      const h = Math.round(Math.max(0.12, Math.min(1.0, wfState.peaks[i] || 0.12)) * 100);
-      bar.style.height = `${h}%`;
-      bar.classList.toggle("played", i < playedCount);
-    }
-  }
-
-  function resetWaveform(videoId) {
-    if (wfState.abortCtrl) {
-      try { wfState.abortCtrl.abort(); } catch (_) {}
-      wfState.abortCtrl = null;
-    }
-    wfState.videoId = videoId;
-    wfState.peaks = new Array(WF_BARS).fill(0.14);
-    wfState.saved = false;
-    wfState.progressPct = 0;
-    renderWaveform(0);
-  }
-
-  async function prefetchAndAnalyzeWaveform(info, seq) {
-    const ctrl = new AbortController();
-    wfState.abortCtrl = ctrl;
-    try {
-      const AC = window.AudioContext || window.webkitAudioContext;
-      if (!AC) throw new Error("No AudioContext");
-      const sep = info.stream_url.includes("?") ? "&" : "?";
-      const fetchUrl = info.is_offline ? info.stream_url : `${info.stream_url}${sep}bg=1`;
-      const resp = await fetch(fetchUrl, { signal: ctrl.signal });
-      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-      const cl = Number(resp.headers.get("content-length") || 0);
-      // Skip huge (>24 MB) streams so mobile RAM stays safe.
-      if (cl > 24 * 1024 * 1024) throw new Error("Stream too large");
-      const buf = await resp.arrayBuffer();
-      if (seq !== state.playSeq || wfState.videoId !== info.video_id) return;
-
-      const ctx = new AC();
-      let audioBuf;
-      try {
-        audioBuf = await ctx.decodeAudioData(buf);
-      } finally {
-        try { await ctx.close(); } catch (_) {}
-      }
-      if (seq !== state.playSeq || wfState.videoId !== info.video_id) return;
-
-      const ch = audioBuf.getChannelData(0);
-      const step = Math.max(1, Math.floor(ch.length / WF_BARS));
-      const raw = [];
-      for (let i = 0; i < WF_BARS; i++) {
-        const start = i * step;
-        const end = Math.min(ch.length, start + step);
-        const stride = Math.max(1, Math.floor((end - start) / 1400));
-        let sumSq = 0;
-        let peak = 0;
-        let count = 0;
-        for (let j = start; j < end; j += stride) {
-          const s = ch[j];
-          const a = Math.abs(s);
-          if (a > peak) peak = a;
-          sumSq += s * s;
-          count++;
+    // Played portion: continuously animating sine wave (flattens smoothly when paused)
+    if (thumbX > padX) {
+      const freq = (Math.PI * 2) / 28;
+      const amp = seekState.amp;
+      ctx.beginPath();
+      if (amp < 0.08) {
+        ctx.moveTo(padX, cy);
+        ctx.lineTo(thumbX, cy);
+      } else {
+        const step = 1.5;
+        let first = true;
+        for (let x = padX; x <= thumbX; x += step) {
+          const edgeL = Math.min(1, (x - padX) / 8);
+          const edgeR = Math.min(1, (thumbX - x) / 10);
+          const env = edgeL * edgeR;
+          const y = cy + Math.sin(x * freq + seekState.phase) * amp * env;
+          if (first) {
+            ctx.moveTo(x, y);
+            first = false;
+          } else {
+            ctx.lineTo(x, y);
+          }
         }
-        const rms = Math.sqrt(sumSq / Math.max(1, count));
-        // Blend RMS and true peak for dramatic loud/quiet shifts.
-        raw.push(rms * 0.45 + peak * 0.55);
+        ctx.lineTo(thumbX, cy);
       }
-      wfState.peaks = amplifyDynamicContrast(raw);
-      wfState.saved = true;
-      renderWaveform(wfState.progressPct);
-      invoke("save_waveform", {
-        videoId: info.video_id,
-        peaks: wfState.peaks.map((v) => Math.max(0.15, Math.min(1.0, v))),
-      }).catch(() => {});
-    } catch (e) {
-      if (e && e.name === "AbortError") return;
-      if (seq !== state.playSeq || wfState.videoId !== info.video_id) return;
-      // Show a crisp, high-contrast track-seeded fallback immediately rather than flat bars.
-      wfState.peaks = buildEnergeticFallback(info.video_id);
-      renderWaveform(wfState.progressPct);
-    } finally {
-      if (wfState.abortCtrl === ctrl) wfState.abortCtrl = null;
+      ctx.strokeStyle = "#ffffff";
+      ctx.lineWidth = 3;
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+      ctx.stroke();
+    }
+
+    // Thumb circle at playhead
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(thumbX, cy, seekState.scrubbing ? 7.5 : 5.8, 0, Math.PI * 2);
+    ctx.fillStyle = "#ffffff";
+    ctx.shadowColor = "rgba(0, 0, 0, 0.42)";
+    ctx.shadowBlur = 5;
+    ctx.fill();
+    ctx.restore();
+  }
+
+  function isSquiggleVisible() {
+    const overlay = $("full-player");
+    return !document.hidden && overlay && !overlay.classList.contains("hidden") && state.playerSnap !== "full";
+  }
+
+  function tickSquiggle(ts) {
+    seekState.rafId = 0;
+    if (!isSquiggleVisible()) {
+      seekState.lastTs = 0;
+      return;
+    }
+    const dt = seekState.lastTs ? Math.min(0.05, (ts - seekState.lastTs) / 1000) : 0.016;
+    seekState.lastTs = ts;
+
+    const playing = !audio.paused && !audio.ended && !!audio.src;
+    const targetAmp = playing ? 4.2 : 0;
+    const lerp = 1 - Math.exp(-dt * 9);
+    seekState.amp += (targetAmp - seekState.amp) * lerp;
+    if (Math.abs(targetAmp - seekState.amp) < 0.04) seekState.amp = targetAmp;
+
+    if (playing) {
+      // Negative phase advance moves crests left-to-right ahead in the seekbar.
+      seekState.phase -= dt * 4.4;
+      if (seekState.phase < -Math.PI * 200) seekState.phase += Math.PI * 200;
+      if (!state.isSeeking) {
+        const dur = effectiveDuration();
+        if (dur > 0) {
+          const cur = audio.currentTime || 0;
+          seekState.progressPct = clamp((cur / dur) * 100, 0, 100);
+        }
+      }
+    }
+
+    drawSquiggle();
+
+    if (playing || seekState.amp > 0.04) {
+      seekState.rafId = requestAnimationFrame(tickSquiggle);
+    } else {
+      seekState.lastTs = 0;
     }
   }
 
-  async function loadWaveformForTrack(info, seq) {
-    resetWaveform(info.video_id);
-    try {
-      const cached = await invoke("get_waveform", { videoId: info.video_id });
-      if (seq !== state.playSeq || wfState.videoId !== info.video_id) return;
-      if (Array.isArray(cached) && cached.length >= 60) {
-        wfState.peaks = amplifyDynamicContrast(cached.slice(0, WF_BARS));
-        while (wfState.peaks.length < WF_BARS) wfState.peaks.push(0.18);
-        wfState.saved = true;
-        renderWaveform(wfState.progressPct);
-        return;
+  function ensureSquiggleAnim() {
+    if (!isSquiggleVisible()) {
+      if (seekState.rafId) {
+        cancelAnimationFrame(seekState.rafId);
+        seekState.rafId = 0;
+        seekState.lastTs = 0;
       }
-    } catch (_) {}
-
-    // Immediately cache & decode full waveform in background (no real-time waiting, no audio hijacking).
-    prefetchAndAnalyzeWaveform(info, seq);
+      return;
+    }
+    drawSquiggle();
+    if (!seekState.rafId) {
+      seekState.lastTs = 0;
+      seekState.rafId = requestAnimationFrame(tickSquiggle);
+    }
   }
 
   function setSeekFill(pct) {
-    renderWaveform(pct);
+    seekState.progressPct = clamp(pct || 0, 0, 100);
+    if (isSquiggleVisible()) {
+      drawSquiggle();
+    }
   }
 
   function markPlayingRows() {
@@ -1273,7 +1242,7 @@
   function renderFpLyrics(lines) {
     lastLyricIdx = -1;
     state.currentLyrics = lines || [];
-    updateSlidingLyrics(wfState.progressPct || 0);
+    updateSlidingLyrics(seekState.progressPct || 0);
   }
 
   function renderFpAlbums(albums) {
@@ -1511,7 +1480,8 @@
       els.overlay.classList.remove("is-animating", "is-dragging");
       els.overlay.dataset.snap = next;
       applyPlayerOffset(target);
-      if (next === "full") updateSlidingLyrics(wfState.progressPct || 0);
+      if (next === "full") updateSlidingLyrics(seekState.progressPct || 0);
+      ensureSquiggleAnim();
       return;
     }
 
@@ -1520,7 +1490,8 @@
     const speedBoost = opts.velocity ? clamp(Math.abs(opts.velocity) * 90, 0, 110) : 0;
     const dur = Math.round(410 * Math.pow(distRatio, 0.55) - speedBoost * 0.45);
     animatePlayerTo(target, opts.duration || dur, () => {
-      if (next === "full") updateSlidingLyrics(wfState.progressPct || 0);
+      if (next === "full") updateSlidingLyrics(seekState.progressPct || 0);
+      ensureSquiggleAnim();
     });
   }
 
@@ -1536,6 +1507,7 @@
     fpMotion.dismissOffset = computeDismissOffsetY();
     applyPlayerOffset(fpMotion.dismissOffset);
     els.overlay.classList.remove("hidden");
+    ensureSquiggleAnim();
     requestAnimationFrame(() => {
       animatePlayerTo(fpMotion.maxOffset, 390);
     });
@@ -1555,6 +1527,7 @@
       fpMotion.maxOffset = computeHalfOffsetY();
       fpMotion.dismissOffset = computeDismissOffsetY();
       applyPlayerOffset(fpMotion.dismissOffset);
+      ensureSquiggleAnim();
       return;
     }
 
@@ -1568,6 +1541,7 @@
     animatePlayerTo(fpMotion.dismissOffset, opts.duration || dur, () => {
       els.overlay.classList.remove("closing");
       els.overlay.classList.add("hidden");
+      ensureSquiggleAnim();
     });
   }
 
@@ -1585,7 +1559,7 @@
 
     const canStartFrom = (target) => {
       if (!target) return false;
-      if (target.closest("input, .fp-waveform, .fp-queue-row, .fp-album-card, .fp-bare-btn, .fp-dock-btn, .fp-ctrl-btn, .fp-play-circle, .fp-link-btn")) {
+      if (target.closest("input, .fp-squiggle, .fp-queue-row, .fp-album-card, .fp-bare-btn, .fp-dock-btn, .fp-ctrl-btn, .fp-play-circle, .fp-link-btn")) {
         return false;
       }
       if (target.closest(".fp-scroll-area") && state.playerSnap === "full" && scroller && scroller.scrollTop > 2) {
@@ -1800,7 +1774,6 @@
       $("fp-cur").textContent = fmtTime(targetPos);
       $("fp-dur").textContent = fmtTime(initDur);
       setSeekFill(initPct);
-      loadWaveformForTrack(info, seq);
 
       audio.src = info.stream_url;
       if (targetPos > 0) {
@@ -1843,12 +1816,16 @@
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) {
       lastBgHiddenAt = Date.now();
-    } else if (lastBgHiddenAt > 0 && Date.now() - lastBgHiddenAt > 20_000) {
-      // Returned from background after >20s: allow seamless stream refresh if OS reclaimed socket or URL expired.
-      state.freshRetried = false;
-      if (state.currentSong && audio.error) {
-        const resumeAt = audio.currentTime || state.resumeAt || 0;
-        playSong(state.currentSong, [], { isRetry: true, resumeAt });
+      ensureSquiggleAnim();
+    } else {
+      ensureSquiggleAnim();
+      if (lastBgHiddenAt > 0 && Date.now() - lastBgHiddenAt > 20_000) {
+        // Returned from background after >20s: allow seamless stream refresh if OS reclaimed socket or URL expired.
+        state.freshRetried = false;
+        if (state.currentSong && audio.error) {
+          const resumeAt = audio.currentTime || state.resumeAt || 0;
+          playSong(state.currentSong, [], { isRetry: true, resumeAt });
+        }
       }
     }
   });
@@ -1920,6 +1897,7 @@
     $("btn-mini-play").innerHTML = icon;
     $("btn-fp-play").innerHTML = icon;
     $("fp-art").classList.toggle("paused", paused);
+    ensureSquiggleAnim();
   }
 
   function updateLikeIcons(liked) {
@@ -2267,29 +2245,30 @@
     }
     const pct = dur ? Math.min(100, (cur / dur) * 100) : 0;
     $("mini-progress-bar").style.width = `${pct}%`;
-    renderWaveform(pct);
+    setSeekFill(pct);
     updateSlidingLyrics(pct);
     $("fp-cur").textContent = fmtTime(Math.min(cur, dur || cur));
     $("fp-dur").textContent = fmtTime(dur);
   });
 
-  // Interactive Waveform SeekBar (tap-to-seek & drag-to-scrub)
-  function setupWaveformSeek() {
-    const wf = $("fp-waveform");
-    if (!wf) return;
-    initWaveformBars();
+  // Interactive Squiggly SeekBar (tap-to-seek & drag-to-scrub)
+  function setupSquiggleSeek() {
+    const bar = $("fp-squiggle");
+    if (!bar) return;
+    drawSquiggle();
     let scrubbing = false;
     let lastPct = 0;
 
     const pctFromClientX = (x) => {
-      const r = wf.getBoundingClientRect();
-      if (!r.width) return 0;
-      return Math.max(0, Math.min(100, ((x - r.left) / r.width) * 100));
+      const r = bar.getBoundingClientRect();
+      const padX = 8;
+      const usable = Math.max(1, r.width - padX * 2);
+      return Math.max(0, Math.min(100, ((x - r.left - padX) / usable) * 100));
     };
 
     const preview = (x) => {
       lastPct = pctFromClientX(x);
-      renderWaveform(lastPct);
+      setSeekFill(lastPct);
       updateSlidingLyrics(lastPct);
       const dur = effectiveDuration();
       if (dur > 0) $("fp-cur").textContent = fmtTime((lastPct / 100) * dur);
@@ -2297,8 +2276,8 @@
 
     const startScrub = (x) => {
       scrubbing = true;
+      seekState.scrubbing = true;
       state.isSeeking = true;
-      wf.classList.add("scrubbing");
       try { if (navigator.vibrate) navigator.vibrate(8); } catch (_) {}
       preview(x);
     };
@@ -2306,45 +2285,46 @@
     const endScrub = () => {
       if (!scrubbing) return;
       scrubbing = false;
+      seekState.scrubbing = false;
       state.isSeeking = false;
-      wf.classList.remove("scrubbing");
       const dur = effectiveDuration();
       if (dur > 0 && audio.src) {
         const target = Math.max(0, Math.min(Math.max(0, dur - 0.25), (lastPct / 100) * dur));
         try { audio.currentTime = target; } catch (_) {}
       }
+      ensureSquiggleAnim();
     };
 
-    wf.addEventListener("pointerdown", (e) => {
+    bar.addEventListener("pointerdown", (e) => {
       e.stopPropagation();
       startScrub(e.clientX);
-      try { wf.setPointerCapture(e.pointerId); } catch (_) {}
+      try { bar.setPointerCapture(e.pointerId); } catch (_) {}
     });
-    wf.addEventListener("pointermove", (e) => {
+    bar.addEventListener("pointermove", (e) => {
       if (!scrubbing) return;
       e.stopPropagation();
       preview(e.clientX);
     });
-    wf.addEventListener("pointerup", (e) => {
+    bar.addEventListener("pointerup", (e) => {
       if (!scrubbing) return;
       e.stopPropagation();
       endScrub();
     });
-    wf.addEventListener("pointercancel", endScrub);
+    bar.addEventListener("pointercancel", endScrub);
 
-    wf.addEventListener("touchstart", (e) => {
+    bar.addEventListener("touchstart", (e) => {
       if (e.touches.length) {
         e.stopPropagation();
         if (!scrubbing) startScrub(e.touches[0].clientX);
       }
     }, { passive: true });
-    wf.addEventListener("touchmove", (e) => {
+    bar.addEventListener("touchmove", (e) => {
       if (!scrubbing || !e.touches.length) return;
       e.stopPropagation();
       if (e.cancelable) e.preventDefault();
       preview(e.touches[0].clientX);
     }, { passive: false });
-    wf.addEventListener("touchend", (e) => {
+    bar.addEventListener("touchend", (e) => {
       if (!scrubbing) return;
       e.stopPropagation();
       endScrub();
@@ -2355,7 +2335,7 @@
   (async function init() {
     applyTheme(state.themePref);
     setupPlayerDrag();
-    setupWaveformSeek();
+    setupSquiggleSeek();
     await refreshSessionStatus();
     refreshPoToken("dQw4w9WgXcQ").catch(() => {});
     loadHome();

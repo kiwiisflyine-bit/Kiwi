@@ -246,7 +246,7 @@
           </button>
         </div>
 
-        <!-- Unified Scroll Area: Song mix + Title/Artist + Lyrics + Waveform/Controls + Queue + Albums -->
+        <!-- Unified Scroll Area: Song mix + Title/Artist + Lyrics + Squiggle/Controls + Queue + Albums -->
         <div class="fp-scroll-area" id="fp-scroll-area">
           <!-- Header row: Song mix shown in BOTH Half & Full; More + Heart shown in Full mode only -->
           <div class="fp-full-header" id="fp-full-header">
@@ -298,12 +298,14 @@
             </div>
           </div>
 
-          <!-- Shared control slot: Half waveform+transport and Full 5-icon dock crossfade smoothly without layout shift -->
+          <!-- Shared control slot: Half squiggle+transport and Full 5-icon dock crossfade smoothly without layout shift -->
           <div class="fp-mode-slot" id="fp-mode-slot">
-            <!-- Half-mode: Waveform Seekbar + Single Transport Row (Shuffle | Prev | Play | Next | Download) -->
+            <!-- Half-mode: Squiggly Seekbar + Single Transport Row (Shuffle | Prev | Play | Next | Download) -->
             <div id="fp-half-controls" class="fp-half-controls">
               <div class="fp-scrubber">
-                <div id="fp-waveform" class="fp-waveform" role="slider" aria-label="Seek waveform" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" tabindex="0"></div>
+                <div id="fp-squiggle" class="fp-squiggle" role="slider" aria-label="Seek bar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" tabindex="0">
+                  <canvas id="fp-squiggle-canvas" class="fp-squiggle-canvas" aria-hidden="true"></canvas>
+                </div>
                 <div class="fp-times">
                   <span id="fp-cur">0:00</span>
                   <span id="fp-dur">0:00</span>

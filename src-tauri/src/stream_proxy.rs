@@ -159,13 +159,10 @@ async fn handle_conn(
 
     let (path, query) = full_path.split_once('?').unwrap_or((full_path, ""));
     let mut token_ok = false;
-    let mut is_bg = false;
     for pair in query.split('&') {
         if let Some((k, v)) = pair.split_once('=') {
             if k == "t" && v == expected_token {
                 token_ok = true;
-            } else if k == "bg" && v == "1" {
-                is_bg = true;
             }
         }
     }
@@ -256,9 +253,7 @@ async fn handle_conn(
             let resp = match first_resp {
                 Ok(r) => r,
                 Err(e) => {
-                    if !is_bg {
-                        *last_status.write().await = Some(format!("upstream error: {e}"));
-                    }
+                    *last_status.write().await = Some(format!("upstream error: {e}"));
                     let body = format!("upstream error: {e}");
                     let head = format!(
                         "HTTP/1.1 502 Bad Gateway\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -285,13 +280,11 @@ async fn handle_conn(
                 .and_then(|s| s.parse::<u64>().ok());
 
             if !(200..=299).contains(&status) || ct.starts_with("text/") {
-                if !is_bg {
-                    *last_status.write().await = Some(format!(
-                        "HTTP {status} ct={ct} raw_ct={ct_raw} range={} cl={}",
-                        range_header.as_deref().unwrap_or("none"),
-                        upstream_cl.map(|n| n.to_string()).unwrap_or_else(|| "?".into())
-                    ));
-                }
+                *last_status.write().await = Some(format!(
+                    "HTTP {status} ct={ct} raw_ct={ct_raw} range={} cl={}",
+                    range_header.as_deref().unwrap_or("none"),
+                    upstream_cl.map(|n| n.to_string()).unwrap_or_else(|| "?".into())
+                ));
                 let err_body = resp.bytes().await.unwrap_or_default();
                 let out_status = if (200..=299).contains(&status) { 502 } else { status };
                 let head = format!(
@@ -346,12 +339,10 @@ async fn handle_conn(
                 (200u16, "OK", String::new(), String::new())
             };
 
-            if !is_bg {
-                *last_status.write().await = Some(format!(
-                    "HTTP {out_status} ct={ct} range={}",
-                    range_header.as_deref().unwrap_or("none")
-                ));
-            }
+            *last_status.write().await = Some(format!(
+                "HTTP {out_status} ct={ct} range={}",
+                range_header.as_deref().unwrap_or("none")
+            ));
 
             let head = format!(
                 "HTTP/1.1 {out_status} {out_reason}\r\nContent-Type: {ct}\r\nAccept-Ranges: bytes\r\n{cr_line}{len_line}Access-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n"
@@ -420,9 +411,7 @@ async fn handle_conn(
                                     fetched = Some(r);
                                     break;
                                 }
-                                if !is_bg {
-                                    *last_status.write().await = Some(format!("mid-stream ct={c} at {cursor}"));
-                                }
+                                *last_status.write().await = Some(format!("mid-stream ct={c} at {cursor}"));
                                 break;
                             }
                             Ok(r) => {
@@ -431,17 +420,13 @@ async fn handle_conn(
                                     let _ = writer.flush().await;
                                     return Ok(());
                                 }
-                                if !is_bg {
-                                    *last_status.write().await = Some(format!("HTTP {s} mid-stream at {cursor}"));
-                                }
+                                *last_status.write().await = Some(format!("HTTP {s} mid-stream at {cursor}"));
                                 if s == 403 {
                                     break;
                                 }
                             }
                             Err(e) => {
-                                if !is_bg {
-                                    *last_status.write().await = Some(format!("mid-stream err at {cursor}: {e}"));
-                                }
+                                *last_status.write().await = Some(format!("mid-stream err at {cursor}: {e}"));
                             }
                         }
                         if attempt + 1 < MAX_CHUNK_RETRIES {
